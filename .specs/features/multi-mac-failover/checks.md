@@ -239,6 +239,36 @@ Proof: run core | [SEC-016]
 **C77** - Each role account is bound to its own slot and role
 Proof: run core | [SEC-017]
 
+**C78** - A Mac whose dead session was ended may return at once after a shared outage
+Proof: run core | [MM61]
+
+**C79** - A new session does not inherit the silence before it
+Proof: run core | [MM62]
+
+**C80** - A flapping Mac is still held out
+Proof: run core | [MM63]
+
+**C81** - A Mac held out for an old list gets no free pass
+Proof: run core | [MM64]
+
+**C82** - Doctor skips the Mac list when a single Mac's tunnel is off
+Proof: run core | [MM65]
+
+**C83** - Doctor blames a stuck run for a site on its live list
+Proof: run core | [MM66]
+
+**C84** - The app's captured replies match the CLI
+Proof: run core | [MM68]
+
+**C85** - Reconnect starts a tunnel that stopped with exit 13
+Proof: `cargo test --test supervisor` | mm67_a_join_starts_the_tunnel_that_stopped_for_the_old_servers_key ... ok
+
+**C86** - The app reads what the CLI prints
+Proof: run native | mm68_the_app_reads_what_the_cli_really_prints ... ok
+
+**C87** - A lost enrollment ends the Mac list
+Proof: `cargo test --lib` | mm69_a_lost_enrollment_ends_the_mac_list_even_when_the_config_is_unchanged ... ok
+
 ## Not proven here
 
 The real server ingress refusing a joiner's other commands (it needs root); a route change through a real authority and Chrome; ended SSH sessions on revoke; the eBPF guards, the systemd units and `adopt-slots` on a real Linux server; failover in a real Chrome; macOS tray clicks by hand.
