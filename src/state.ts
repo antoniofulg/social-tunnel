@@ -7,6 +7,7 @@ export type TunnelState =
   | "disconnected"
   | "reconnecting"
   | "blocked"
+  | "monitor"
   | "stopped";
 
 // Plan door 7.
@@ -22,7 +23,7 @@ export interface State {
   updatedAt: string;
 }
 
-const STATES = ["connecting", "connected", "disconnected", "reconnecting", "blocked", "stopped"];
+const STATES = ["connecting", "connected", "disconnected", "reconnecting", "blocked", "monitor", "stopped"];
 
 export function statePath(configPath: string): string {
   return join(dirname(configPath), "state.json");

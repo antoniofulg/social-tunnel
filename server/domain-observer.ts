@@ -131,12 +131,12 @@ export function createDomainObserver(chrome: EnrolledChrome, now = () => perform
     }
   });
 
-  async function call(method: string, params: Json = {}, sessionId?: string): Promise<Json> {
+  async function call(method: string, params: Json = {}, sessionId?: string, slowIsFault = true): Promise<Json> {
     if (!alive() || pending) throw new Error("browser observer unavailable");
     const { promise, resolve } = Promise.withResolvers<Json | null>();
     const id = ++next;
     pending = { id, sessionId, resolve };
-    const timer = setTimeout(() => stop("cdp_timeout"), CDP_TIMEOUT);
+    const timer = setTimeout(() => slowIsFault ? stop("cdp_timeout") : pending?.resolve(null), CDP_TIMEOUT);
     try {
       chrome.input.write(JSON.stringify({ id, method, params, sessionId }) + "\0");
       const result = await promise;
@@ -163,8 +163,8 @@ export function createDomainObserver(chrome: EnrolledChrome, now = () => perform
     if (result.exceptionDetails) return null;
     return (result.result as Json).value;
   }
-  async function navigate(url: string, page: Visit): Promise<unknown> {
-    return (await call("Page.navigate", { url }, page.sessionId)).errorText;
+  async function navigate(url: string, page: Visit, slowIsFault = true): Promise<unknown> {
+    return (await call("Page.navigate", { url }, page.sessionId, slowIsFault)).errorText;
   }
   const nonce = () => randomBytes(16).toString("hex");
 
@@ -207,7 +207,8 @@ export function createDomainObserver(chrome: EnrolledChrome, now = () => perform
       pages.push(witness);
       if (page.browserContextId !== witness.browserContextId) return null;
       watch = watchForward(positive);
-      if (await navigate(`https://${positive}/`, witness) !== "net::ERR_TUNNEL_CONNECTION_FAILED" ||
+      // This visit goes through a home Mac. A silent Mac makes it slow; that says nothing about Chrome.
+      if (await navigate(`https://${positive}/`, witness, false) !== "net::ERR_TUNNEL_CONNECTION_FAILED" ||
           !(await withTimeout(watch.positiveSeen(), CDP_TIMEOUT))) return null;
       const path = `/${nonce()}`;
       direct = await directOrigin(chrome.directWitness, negative, path);

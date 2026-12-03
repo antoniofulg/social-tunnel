@@ -18,7 +18,8 @@ fn capabilities() -> Vec<Value> {
         .collect()
 }
 
-const COMMANDS: [&str; 7] = ["get_snapshot", "run_check", "copy_fix", "set_open_at_login", "get_domains", "edit_domain", "retry_domain_edit"];
+const COMMANDS: [&str; 14] = ["get_snapshot", "run_check", "copy_fix", "set_open_at_login", "get_domains", "edit_domain", "retry_domain_edit",
+    "get_devices", "invite_device", "promote_device", "revoke_device", "copy_invite", "set_mode", "join_server"];
 
 fn names_in(text: &str, open: &str, close: char) -> BTreeSet<String> {
     let start = text.find(open).unwrap_or_else(|| panic!("{open} not found")) + open.len();
@@ -55,6 +56,13 @@ fn tray_c5_webview_gets_only_local_settings_commands_and_core_events() {
         "allow-get-domains",
         "allow-edit-domain",
         "allow-retry-domain-edit",
+        "allow-get-devices",
+        "allow-invite-device",
+        "allow-promote-device",
+        "allow-revoke-device",
+        "allow-copy-invite",
+        "allow-set-mode",
+        "allow-join-server",
     ]
     .map(String::from)
     .into();

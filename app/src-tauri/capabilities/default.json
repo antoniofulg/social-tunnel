@@ -12,6 +12,13 @@
     "allow-set-open-at-login",
     "allow-get-domains",
     "allow-edit-domain",
-    "allow-retry-domain-edit"
+    "allow-retry-domain-edit",
+    "allow-get-devices",
+    "allow-invite-device",
+    "allow-promote-device",
+    "allow-revoke-device",
+    "allow-copy-invite",
+    "allow-set-mode",
+    "allow-join-server"
   ]
 }

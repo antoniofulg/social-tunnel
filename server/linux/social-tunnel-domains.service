@@ -21,7 +21,7 @@ ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-ReadWritePaths=/var/lib/social-tunnel-domains /run/social-tunnel-domains /etc/opt/chrome/policies
+ReadWritePaths=/etc/social-tunnel-domains/keys /var/lib/social-tunnel-domains /run/social-tunnel-domains /etc/opt/chrome/policies
 KillMode=mixed
 TimeoutStopSec=16
 

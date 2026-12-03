@@ -114,7 +114,8 @@ export interface TunnelOptions extends ConnectOptions {
 }
 
 export interface Tunnel {
-  stop: () => Promise<void>;
+  // `monitor` ends the tunnel because this Mac changed mode; the process itself stays up.
+  stop: (as?: "stopped" | "monitor") => Promise<void>;
   // Settles when the tunnel has ended for good: stopped, or blocked by a host key mismatch.
   done: Promise<{ state: TunnelState; reason: string | null }>;
 }
@@ -235,7 +236,7 @@ export function startTunnel(options: TunnelOptions): Tunnel {
     });
   }
 
-  const stop = async () => {
+  const stop = async (as: "stopped" | "monitor" = "stopped") => {
     if (stopping) return;
     stopping = true;
     cancelRetry();
@@ -256,7 +257,7 @@ export function startTunnel(options: TunnelOptions): Tunnel {
       });
       c.end();
     }
-    set("stopped");
+    set(as);
     end();
   };
 

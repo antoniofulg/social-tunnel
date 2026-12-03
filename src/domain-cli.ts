@@ -37,7 +37,8 @@ function wireFailure(code: WireError): Outcome {
   if (code === "superseded") return fail("unknown_operation");
   if (code === "fenced" || code === "recovery_required") return fail("recovery_required");
   if (code === "invalid_request" || code === "receipt_mismatch") return fail("unavailable");
-  if (code === "unauthorized" || code === "limit") return fail("unavailable");
+  if (code === "unauthorized" || code === "limit" || code === "unknown_device" || code === "last_device" ||
+      code === "no_free_slot" || code === "invite_invalid" || code === "host_key_mismatch") return fail("unavailable");
   return fail(code);
 }
 
@@ -102,9 +103,13 @@ export async function domainAction(
   const describe = (pending: ReturnType<typeof pendingDomains>) =>
     authority.idleOnly && pending?.phase === "claimed" && pending.operation !== "recovery"
       ? { ...pending, idleOnly: true as const } : pending;
+  // With several Macs the server's browser proof is the truth: a Mac in monitor mode holds no copy to
+  // compare, and the server still refuses any edit whose base is not the proven revision.
+  const provenActive = (elapsed: number): DomainRevision | null => !authority.fleet ? matchingActive(authority, local(), elapsed)
+    : authority.active && elapsed < authority.activeForMs ? { revision: authority.active.revision, domains: authority.active.domains } : null;
   const pending = describe(pendingDomains(authority.pending));
   const state = authority.state;
-  const active = state === "ready" || state === "pending" ? matchingActive(authority, local(), performance.now() - started) : null;
+  const active = state === "ready" || state === "pending" ? provenActive(performance.now() - started) : null;
   const view = { state: state === "ready" && !active ? "activation_unknown" as const : state, active, pending,
     ...(authority.queueBase ? { queueBase: authority.queueBase } : {}) };
   if (action.kind === "list") {

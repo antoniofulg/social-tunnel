@@ -90,7 +90,7 @@ impl World {
     pub fn view(&self, status: &StatusRead, doctor: Option<&Doctor>) -> TrayModel {
         model::view(
             &self.tracker,
-            &Inputs { status, doctor, child_pid: None, spawned_at: None, now: self.now, checking: false, open_at_login: false },
+            &Inputs { status, doctor, child_pid: None, spawned_at: None, now: self.now, checking: false, open_at_login: false, fleet: None },
         )
     }
 }

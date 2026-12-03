@@ -125,3 +125,76 @@ export function createForwardAttestation(enrollment: string, port: number, owner
   }
   return { attest, current, freshFor, responsive: (scope: ForwardScope) => liveFor(scope) !== null, refresh, watch, fence };
 }
+
+export interface ForwardSlot {
+  readonly slot: string;
+  readonly port: number;
+  // Advances whenever this slot's listener changes hands. Null while no enrolled forward holds the port.
+  ownership(): number | null;
+}
+
+// One independent attestation per home slot, so no Mac can speak for another one's port.
+// Slots are given in failover order through `order`, which may change while running.
+export function createForwardFleet(enrollment: string, slots: readonly ForwardSlot[], now = () => performance.now(),
+  order: () => readonly string[] = () => slots.map(({ slot }) => slot)) {
+  if (slots.length === 0 || new Set(slots.map((s) => s.slot)).size !== slots.length ||
+      new Set(slots.map((s) => s.port)).size !== slots.length) throw new Error("invalid forward slots");
+  const members = new Map(slots.map(({ slot, port, ownership }) =>
+    [slot, createForwardAttestation(enrollment, port, ownership, now)]));
+  const ranked = () => order().flatMap((slot) => {
+    const member = members.get(slot);
+    return member ? [[slot, member] as const] : [];
+  });
+  const same = (live: ProxyPreimage, expected?: Omit<ProxyPreimage, "generation">) =>
+    !expected || live.revision === expected.revision && live.domainsDigest === expected.domainsDigest;
+  function currentSlot(scope: ForwardScope, expected?: Omit<ProxyPreimage, "generation">) {
+    for (const [slot, member] of ranked()) {
+      const live = member.current(scope);
+      if (live && same(live, expected)) return { slot, live };
+    }
+    return null;
+  }
+  return {
+    attest: (identity: { enrollment: string; epoch: number; generation: string; slot?: string }, value: unknown) =>
+      members.get(identity.slot ?? slots[0]!.slot)?.attest(identity, value) ?? false,
+    current: (scope: ForwardScope, expected?: Omit<ProxyPreimage, "generation">) => currentSlot(scope, expected)?.live ?? null,
+    currentSlot,
+    freshFor: (scope: ForwardScope, expected?: Omit<ProxyPreimage, "generation">) => Math.max(0, ...ranked().map(([, member]) => {
+      const live = member.current(scope);
+      return live && same(live, expected) ? member.freshFor(scope) : 0;
+    })),
+    responsive: (scope: ForwardScope) => ranked().some(([, member]) => member.responsive(scope)),
+    slotState: (slot: string, scope: ForwardScope) => {
+      const member = members.get(slot);
+      return { responsive: member?.responsive(scope) ?? false, attested: !!member?.current(scope) };
+    },
+    slotCurrent: (slot: string, scope: ForwardScope, expected: Omit<ProxyPreimage, "generation">) => {
+      const live = members.get(slot)?.current(scope);
+      return !!live && same(live, expected);
+    },
+    async refresh(scope: ForwardScope, attestRoute = true): Promise<boolean> {
+      return (await Promise.all(ranked().map(([, member]) => member.refresh(scope, attestRoute)))).some(Boolean);
+    },
+    // Chrome picks the proxy, so the challenge is armed on every live slot and the first one to
+    // attest it names the Mac that carried the request.
+    watch(positive: string, scope: ForwardScope, expected: ProxyPreimage) {
+      const armed = ranked().flatMap(([slot, member]) => {
+        try { return [{ slot, watch: member.watch(positive, scope, expected) }]; } catch { return []; }
+      });
+      if (armed.length === 0) throw new Error("forward attestation unavailable");
+      let seen: (typeof armed)[number] | undefined;
+      const first = Promise.any(armed.map(async (entry) => {
+        if (!(await entry.watch.positiveSeen())) throw new Error("not this slot");
+        return seen ??= entry;
+      }));
+      first.catch(() => {});
+      return {
+        positiveSeen: () => first.then(() => true, () => false),
+        valid: () => seen?.watch.valid() ?? false,
+        slot: () => seen?.slot ?? null,
+        close: () => { for (const { watch } of armed) watch.close(); },
+      };
+    },
+    fence() { for (const member of members.values()) member.fence(); },
+  };
+}

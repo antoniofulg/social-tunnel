@@ -180,7 +180,7 @@ test("[domains C9] fixed role transport rejects wrong host pin, keys, oversize b
     const editor = readDomainRole(enrollment, f.config, "editor")!;
     const proxy = readDomainRole(enrollment, f.config, "proxy")!;
     const client = domainRoleClient("editor", editor, 250);
-    expect(await domainRoleClient("editor", { ...editor, hostKey: "SHA256:" + "A".repeat(43) }, 250).inspect()).toEqual(error("unavailable"));
+    expect(await domainRoleClient("editor", { ...editor, hostKey: "SHA256:" + "A".repeat(43) }, 250).inspect()).toEqual(error("host_key_mismatch"));
     expect(f.auth).toEqual([]);
     expect(await domainRoleClient("editor", { ...editor, key: proxy.key }, 250).inspect()).toEqual(error("unauthorized"));
     expect(await client.begin("unused")).toEqual(error("unauthorized"));

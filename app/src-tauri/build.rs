@@ -5,6 +5,7 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "get_snapshot", "run_check", "copy_fix", "set_open_at_login",
             "get_domains", "edit_domain", "retry_domain_edit",
+            "get_devices", "invite_device", "promote_device", "revoke_device", "copy_invite", "set_mode", "join_server",
         ]),
     ))
     .expect("failed to run tauri-build");

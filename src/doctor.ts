@@ -1,7 +1,13 @@
+import { existsSync } from "node:fs";
 import path from "node:path";
 import type { Client, ClientChannel } from "ssh2";
 import { isRefusedAddress } from "./address-guard";
 import { loadConfig, loadKey, type Config, type KeyFs } from "./config";
+import { queryFleet } from "./device-cli";
+import type { FleetView } from "./device-protocol";
+import { readDomainEnrollment, readDomainRole, type ManagedEnrollment } from "./domain-enrollment";
+import { domainRoleClient } from "./domain-wire";
+import { readMode } from "./mode";
 import { DEFAULTS, EXIT } from "./defaults";
 import { isAllowed, normalizeHost } from "./host";
 import { withTimeout, type Dialer, type Resolver } from "./proxy";
@@ -36,9 +42,10 @@ function shellQuote(text: string): string {
   return `'${text.replace(/'/g, `'\\''`)}'`;
 }
 
-type Outcome = { ok: true; detail: string } | { ok: false; detail: string; fix: string; exit: number };
+type Outcome = { ok: true; detail: string; skipped?: true } | { ok: false; detail: string; fix: string; exit: number };
 type Step = { hop: string; run: () => Outcome | Promise<Outcome> };
 
+const skip = (detail: string): Outcome => ({ ok: true, detail, skipped: true });
 const pass = (detail: string): Outcome => ({ ok: true, detail });
 const fail = (detail: string, fix: string, exit: number): Outcome => ({ ok: false, detail, fix, exit });
 
@@ -47,9 +54,13 @@ export async function runDoctor(
   configPath: string,
   domain: string | undefined,
   deps: DoctorDeps,
+  joining = false,
 ): Promise<{ hops: Hop[]; exit: number }> {
   const timeoutMs = deps.connectTimeoutMs ?? DEFAULTS.connectTimeoutMs;
+  const monitor = readMode(configPath) === "monitor";
   let config!: Config;
+  let enrollment: ManagedEnrollment | null | undefined;
+  let fleet: FleetView | null = null;
   let key!: Buffer;
   let client: Client | undefined;
   // `lost` is set once the SSH connection is gone, `silent` once a request got no answer in time:
@@ -102,6 +113,7 @@ export async function runDoctor(
           return fail(`${loaded.field}: ${loaded.message}`, fix, EXIT.usage);
         }
         config = loaded.config;
+        enrollment = readDomainEnrollment(configPath, config);
         return pass(`${configPath} is valid`);
       },
     },
@@ -175,8 +187,9 @@ export async function runDoctor(
       hop: "forward",
       run: async () => {
         const port = config.remotePort;
+        if (monitor) return skip("monitor mode: this Mac asks for no forward");
         const live = evaluateStatus(readState(statePath(configPath)), pidAlive, Date.now(), DEFAULTS.staleMs, config);
-        if (live.exit === EXIT.ok) return pass(`held by the running tunnel (pid ${live.pid})`);
+        if (live.state === "connected") return pass(`held by the running tunnel (pid ${live.pid})`);
         const c = client!;
         if (!(await allowed((answer) => c.forwardIn("127.0.0.1", port, (err) => answer(!err))))) {
           // A request the connection never answered was not refused: the broken hop is the connection.
@@ -281,6 +294,7 @@ export async function runDoctor(
         ];
         const granted: string[] = [];
         for (const [name, probe] of probes) {
+          if (monitor && name === "remote forward on another port") continue;
           if (await allowed(probe)) granted.push(name);
           if (lost || silent) break; // this connection answers nothing more
         }
@@ -293,12 +307,14 @@ export async function runDoctor(
         }
         // Probes that were never answered prove nothing, so a lost or silent connection is never a pass.
         if (lost || silent) return unfinished("the lockdown checks, so they did not finish");
-        return pass("the server ran no shell or exec command and refused sftp, a local forward and a forward on another port");
+        return pass(monitor ? "the server ran no shell or exec command and refused sftp and a local forward; monitor mode asks for no remote forward"
+          : "the server ran no shell or exec command and refused sftp, a local forward and a forward on another port");
       },
     },
     {
       hop: "egress",
       run: async () => {
+        if (monitor) return skip("monitor mode: this Mac carries no traffic");
         const host = config.domains[0]!;
         const failed = fail(
           `no connection from this computer to ${host}:443`,
@@ -316,6 +332,43 @@ export async function runDoctor(
           return failed;
         }
         return pass(`${host}:443 is reachable from this computer`);
+      },
+    },
+  ];
+  // The Macs behind a managed server, seen the way this Mac sees them: over its own pinned SSH role.
+  const fleetSteps: Step[] = [
+    {
+      hop: "authority",
+      run: async () => {
+        if (!enrollment) return fail("the managed enrollment files do not match this config", "Join the server again, or restore the enrollment files.", EXIT.usage);
+        const editor = readDomainRole(enrollment, config, "editor");
+        if (!editor) return fail("this Mac's editor key is missing or does not match its enrollment", "Join the server again.", EXIT.usage);
+        try {
+          const result = await queryFleet(domainRoleClient("editor", editor, timeoutMs));
+          if (!result.ok && result.code === "setup_required") return skip("the server manages a single Mac");
+          // A server with one Mac answers only while that Mac's tunnel is up. Nothing is wrong when it is not running.
+          const running = evaluateStatus(readState(statePath(configPath)), pidAlive, Date.now(), DEFAULTS.staleMs, config).state === "connected";
+          if (!result.ok && result.code === "unavailable" && !monitor && !running && !existsSync(path.join(`${configPath}.domains`, "joined.json"))) {
+            return skip("not checked: this Mac's tunnel is not running");
+          }
+          if (!result.ok) {
+            return fail(result.message, result.code === "unauthorized" ? "If this Mac was revoked, run leave here and join again with a new invite." : "Check that the domain authority is running on the server.", result.exit);
+          }
+          fleet = result.fleet;
+          return pass(`revision ${fleet.domains.revision} with ${fleet.domains.count} domains, ${fleet.devices.length} enrolled Mac${fleet.devices.length === 1 ? "" : "s"}`);
+        } finally { editor.key.fill(0); }
+      },
+    },
+    {
+      hop: "route",
+      run: () => {
+        if (!fleet) return skip("no Mac list to check");
+        const active = fleet.devices.find((d) => d.id === fleet!.activeDevice);
+        const order = fleet.route.ports.map((p) => `127.0.0.1:${p}`).join(", then ");
+        if (active) return pass(`${active.name} routes now${fleet.activeProven ? " (proven by the server's browser)" : ""}; order: ${order}`);
+        // Right after a join nothing runs here yet, and the other Macs may be off.
+        if (joining || fleet.devices.length < 2) return skip("no Mac is routing yet; start social-tunnel in active mode on one");
+        return fail("no enrolled Mac is routing, so the chosen domains fail closed", "Start social-tunnel in active mode on one Mac at home.", EXIT.down);
       },
     },
   ];
@@ -337,17 +390,29 @@ export async function runDoctor(
   const hops: Hop[] = [];
   let exit: number = EXIT.ok;
   try {
-    for (const step of steps) {
+    const queue = [...steps];
+    for (const step of queue) {
       if (exit !== EXIT.ok) {
         hops.push({ hop: step.hop, ok: false, skipped: true, detail: "skipped", fix: "" });
         continue;
       }
       const outcome = await step.run();
       if (outcome.ok) {
-        hops.push({ hop: step.hop, ok: true, skipped: false, detail: outcome.detail, fix: "" });
+        hops.push({ hop: step.hop, ok: !outcome.skipped, skipped: !!outcome.skipped, detail: outcome.detail, fix: "" });
       } else {
         hops.push({ hop: step.hop, ok: false, skipped: false, detail: outcome.detail, fix: outcome.fix });
         exit = outcome.exit;
+      }
+      // Known once the config is read: an unmanaged setup has no fleet to check.
+      if (step.hop === "config" && enrollment !== undefined) queue.push(...fleetSteps);
+      if (step.hop === "authority" && fleet) {
+        queue.splice(queue.indexOf(step) + 1, 0, ...(fleet as FleetView).devices.filter((d) => !d.self).map((d): Step => ({
+          hop: `peer:${d.slot}`,
+          run: () => {
+            const detail = `${d.name} (${d.role}, 127.0.0.1:${d.port}) is ${d.state}`;
+            return d.state === "offline" ? skip(`${detail}, last heard ${d.lastHeartbeat ?? "never"}`) : pass(detail);
+          },
+        })));
       }
     }
   } finally {

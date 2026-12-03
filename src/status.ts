@@ -56,7 +56,8 @@ export function evaluateStatus(
   }
   if (s.state === "stopped" || !live) return { ...STOPPED, since: s.state === "stopped" ? s.since : null };
   if (!isLiveRun(s, alive, now, staleMs)) return { ...STOPPED, reason: "stale", pid: s.pid };
-  if (s.state === "connected") return { ...view, exit: EXIT.ok };
+  // Monitor is a state this Mac was asked to be in, so it is not a failure.
+  if (s.state === "connected" || s.state === "monitor") return { ...view, exit: EXIT.ok };
   if (s.state === "blocked") return { ...view, exit: EXIT.portBlocked };
   return { ...view, exit: EXIT.down };
 }

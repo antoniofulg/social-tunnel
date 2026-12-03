@@ -1,6 +1,7 @@
 //! Applies tray models to the menu bar: frame loop, change detection, the poll gate (plan
 //! criteria 12, 32-35). The sink is the real tray in production and a recorder in tests.
 
+use crate::devices::FleetView;
 use crate::model::{Doctor, Entry, TrayImage, TrayModel};
 use crate::status::{RunStatus, StatusRead};
 use serde::Serialize;
@@ -35,6 +36,9 @@ pub struct Snapshot {
     pub reduce_transparency: bool,
     /// A doctor run is in flight (Run Check, Check Again).
     pub checking: bool,
+    /// The enrolled Macs at the last successful poll of the VPS.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fleet: Option<FleetView>,
 }
 
 impl Snapshot {
@@ -50,7 +54,7 @@ impl Snapshot {
         let ownership = run.as_ref().and_then(|r| r.pid).map(|pid| {
             if Some(pid) == child_pid { "owned".to_string() } else { "external".to_string() }
         });
-        let open_at_login = model.menu.iter().any(|e| matches!(e, Entry::Check { checked: true, .. }));
+        let open_at_login = model.menu.iter().any(|e| matches!(e, Entry::Check { id, checked: true, .. } if id == "open_at_login"));
         Snapshot {
             tray_state: model.image,
             title: model.title.clone(),
@@ -71,6 +75,7 @@ impl Snapshot {
             open_at_login,
             reduce_transparency: false,
             checking: false,
+            fleet: None,
         }
     }
 }

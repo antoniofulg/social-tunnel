@@ -21,7 +21,7 @@ export interface DomainRevision {
 
 export interface PendingDomain {
   operationId: string;
-  operation: "add" | "remove" | "recovery";
+  operation: "add" | "remove" | "recovery" | "route";
   host: string | null;
   phase: "claimed" | "activating" | "publishing" | "published" | "unconfirmed";
   pendingMayGoDirect: boolean;
@@ -42,6 +42,41 @@ export interface DomainEdit {
   expectedRevision: number;
 }
 
+export type DeviceMode = "active" | "monitor";
+export type DeviceRole = "primary" | "fallback";
+
+export interface Device {
+  id: string;
+  name: string;
+  slot: string;
+  port: number;
+  priority: number;
+  role: DeviceRole;
+  state: "active" | "standby" | "monitor" | "offline";
+  lastHeartbeat: string | null;
+  lastProof: string | null;
+  self: boolean;
+}
+
+export interface Fleet {
+  devices: Device[];
+  invites: { id: string; name: string; role: DeviceRole; slot: string; expiresAt: string }[];
+  activeDevice: string | null;
+  activeProven: boolean;
+  route: { state: "applied" | "pending"; ports: number[] };
+  domains: { revision: number; count: number };
+  freeSlots: number;
+}
+
+export interface Invite {
+  code: string;
+  joinCommand: string;
+  name: string;
+  role: DeviceRole;
+  port: number;
+  expiresAt: string;
+}
+
 export interface RunStatus {
   exit: number;
   state: string;
@@ -54,10 +89,11 @@ export interface RunStatus {
   allowlist: string[];
   keyPath: string | null;
   configPath: string | null;
+  mode?: DeviceMode;
   managedDomains?: DomainView;
 }
 
-export type TrayState = "notSetUp" | "connected" | "reconnecting" | "disconnected" | "blocked";
+export type TrayState = "notSetUp" | "idle" | "connected" | "reconnecting" | "disconnected" | "blocked";
 
 export interface Snapshot {
   trayState: TrayState;
@@ -73,8 +109,10 @@ export interface Snapshot {
   reduceTransparency: boolean;
   /** A doctor run is in flight (set by the supervisor; absent until it lands). */
   checking?: boolean;
+  /** The enrolled Macs at the last successful poll of the server. */
+  fleet?: Fleet;
 }
 
-export type View = "status" | "server" | "domains" | "general" | "setup";
-export const TABS = ["status", "server", "domains", "general"] as const;
+export type View = "status" | "server" | "domains" | "devices" | "general" | "setup";
+export const TABS = ["status", "server", "domains", "devices", "general"] as const;
 export type Tab = (typeof TABS)[number];

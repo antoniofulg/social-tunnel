@@ -57,10 +57,17 @@ export function DomainsTab({ snapshot, visible = true }: { snapshot: Snapshot | 
   const confirmRef = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLButtonElement | null>(null);
   const queuedRead = useRef(false);
+  // Another Mac's edit must not clear what is being typed here.
+  const ownAdd = useRef<{ host: string; id?: string } | undefined>(undefined);
   const native = snapshot?.status?.managedDomains;
   const revision = native?.active?.revision;
   const nativeState = native?.state;
-  const connected = snapshot?.trayState === "connected";
+  // On a multi-Mac server this Mac may hold no current copy to compare: it can be in monitor mode or
+  // behind another Mac. The server's own proof decides, and it checks the revision again on every edit.
+  const shared = snapshot?.status?.state === "monitor" || snapshot?.fleet !== undefined;
+  const connected = shared || snapshot?.trayState === "connected";
+  const fleet = snapshot?.fleet;
+  const fleetEvidence = fleet && `${fleet.domains.revision} ${fleet.activeDevice} ${fleet.activeProven}`;
   const readable = snapshot !== null && !snapshot.statusUnreadable;
   const scope = snapshot?.domainsScope ?? 0;
   const setup = nativeState === "setup_required" || (readable && snapshot?.status === null);
@@ -95,14 +102,14 @@ export function DomainsTab({ snapshot, visible = true }: { snapshot: Snapshot | 
     if (latestView.current?.active || latestView.current?.queueBase) {
       publish({ ...UNKNOWN, pending: latestView.current.pending });
     }
-  }, [visible, usable, nativeState, revision, scope, connected]);
+  }, [visible, usable, nativeState, revision, scope, connected, fleetEvidence]);
 
   // Read on entry or when native evidence changes. Hidden tabs never start a call.
   useEffect(() => {
     if (!visible || !usable) return;
     if (inFlight.current) { queuedRead.current = true; return; }
     void refresh(pendingId());
-  }, [visible, usable, nativeState, revision, scope, connected]);
+  }, [visible, usable, nativeState, revision, scope, connected, fleetEvidence]);
 
   const current = view ?? (setup || (readable && !native) ? SETUP : UNKNOWN);
   const pending = current.pending;
@@ -122,7 +129,8 @@ export function DomainsTab({ snapshot, visible = true }: { snapshot: Snapshot | 
     if (confirmation) confirmRef.current?.querySelector("button")?.focus();
   }, [confirmation]);
 
-  const verified = usable && native?.active && current.active && native.active.revision === current.active.revision &&
+  const settled = usable && current.active && (current.state === "ready" || current.state === "applied");
+  const verified = settled && shared && fleet?.activeProven && fleet.activeDevice !== null ? current.active : usable && native?.active && current.active && native.active.revision === current.active.revision &&
     native.active.domains.length === current.active.domains.length && native.active.domains.every((host, i) => host === current.active?.domains[i]) &&
     (current.state === "ready" || current.state === "applied") ? current.active : null;
   useLayoutEffect(() => {
@@ -146,6 +154,14 @@ export function DomainsTab({ snapshot, visible = true }: { snapshot: Snapshot | 
     return !activity.current.recovering && saved?.state !== "recovery_required" ? saved?.pending?.operationId : undefined;
   }
 
+  // Clears the field only for the host this window added, and only if nothing else was typed since.
+  function finishOwnAdd(id: string | undefined) {
+    const mine = ownAdd.current;
+    if (!mine || mine.id !== id) return;
+    ownAdd.current = undefined;
+    setInput((text) => (text === mine.host ? "" : text));
+  }
+
   async function refresh(id?: string, clearError = false) {
     if (inFlight.current || !activity.current.visible || !activity.current.usable) return;
     if (id !== undefined && activity.current.recovering) return;
@@ -158,7 +174,7 @@ export function DomainsTab({ snapshot, visible = true }: { snapshot: Snapshot | 
       if (instance.current !== owner) return;
       if (id !== undefined && next.completedOperationId === id && latestView.current?.pending?.operationId === id) {
         publish({ ...UNKNOWN, completedOperationId: id });
-        setInput("");
+        finishOwnAdd(id);
         setError(null);
         queuedRead.current = activity.current.visible && activity.current.usable && !activity.current.recovering;
         return;
@@ -169,7 +185,10 @@ export function DomainsTab({ snapshot, visible = true }: { snapshot: Snapshot | 
       const fresh = started === evidence.current && activity.current.usable && activity.current.visible;
       publish(fresh && !(ambiguous && (next.state === "setup_required" || next.pending !== null))
         ? { ...next, pending } : { ...UNKNOWN, pending });
-      if (fresh && next.state === "applied" && !ambiguous) setInput("");
+      // The edit's own reply may have been lost; the operation it started is still recognised.
+      const mine = ownAdd.current;
+      if (mine && !mine.id && next.pending?.operation === "add" && next.pending.host === mine.host) mine.id = next.pending.operationId;
+      if (next.state === "applied" && !ambiguous) finishOwnAdd(id);
       if (next.state === "applied" || clearError) setError(null);
     } catch (reason) {
       if (instance.current !== owner) return;
@@ -193,12 +212,14 @@ export function DomainsTab({ snapshot, visible = true }: { snapshot: Snapshot | 
     setError(null);
     setConfirmation(null);
     let recheck = false;
+    if (operation === "add") ownAdd.current = { host };
     try {
       const next = await editDomain(scope, { operation, host, expectedRevision });
       if (instance.current !== owner) return;
+      if (operation === "add" && ownAdd.current) ownAdd.current.id = next.pending?.operationId;
       const fresh = started === evidence.current && activity.current.usable && activity.current.visible;
       publish(fresh ? next : { ...UNKNOWN, pending: next.pending });
-      if (fresh && next.state === "applied") setInput("");
+      if (operation === "add" && next.state === "applied") finishOwnAdd(undefined);
       if (next.pending && fresh) queuedRead.current = false;
     } catch (reason) {
       if (instance.current !== owner) return;
@@ -304,6 +325,7 @@ export function DomainsTab({ snapshot, visible = true }: { snapshot: Snapshot | 
         <p className="m-0">{!view && (snapshot === null || (native && working === "read")) ? "Checking domain routing…"
           : !readable ? "Domain routing is unavailable." : status(statusView, working)}</p>
         {pending?.host && <p className="mt-1 mb-0 break-all">{pending.operation === "add" ? "Adding" : "Removing"} <code>{pending.host}</code>.</p>}
+        {pending?.operation === "route" && <p className="mt-1 mb-0">Changing the order of the Macs.</p>}
         {pending?.pendingMayGoDirect && <p className="mt-1 mb-0">Until applied, this domain may still go directly from the server.</p>}
       </div>
       {nativeState !== "recovery_required" && (canRetry || (statusView.state === "activation_unknown" && !pending && readable && native)) && (

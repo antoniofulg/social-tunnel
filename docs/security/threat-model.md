@@ -140,6 +140,39 @@ Items marked **NEW** are not in the v0.1 draft plan.
 
 Doc note: `AGENTS.md:26` says "the home proxy listens on `127.0.0.1`". The design has no listener at all, which is stronger. Update that invariant to "no local listener; the tunnel channel is the only way in", plus a regression test that `run` opens no listening socket.
 
+## Several Macs (v0.3)
+
+This part models the multi-Mac code. It replaces the "no code yet" status above only for the items below.
+
+**What changed.** The server keeps the list of enrolled Macs. Each Mac has its own slot: one port, one forward account, role accounts, its own keys and its own bind guard. A new Mac joins with a one-time invite. Edits and Mac management travel over each Mac's own SSH channel.
+
+**Trust decision.** An enrolled Mac is an administrator of the whole group: it can invite, reorder and revoke Macs and edit domains. Enroll only Macs owned by the same person. Root on the server can always list and revoke.
+
+| ID | Abuse path | Control | Proof (`tests/devices.test.ts` unless noted) |
+| --- | --- | --- | --- |
+| M1 | A stolen or old invite code enrolls a stranger | One use, 1 min to 24 h, one answer for every bad code, secret never stored on the server | SEC-001, SEC-002, MM21 |
+| M2 | Pairing is sent to a fake server | The code carries the pinned host key; join checks it and has no trust-on-first-use | SEC-011 |
+| M3 | Key text adds an `authorized_keys` option or a second key | Keys are parsed strictly and written with a fixed prefix | SEC-003, SEC-008 |
+| M4 | The invite account is used for something else | It can only send `join`; editors cannot | SEC-005, SEC-012 |
+| M5 | A revoked Mac keeps access | Keys are deleted first, then sessions end and its requests are refused | SEC-004, MM20, SEC-016 (the kill itself is not tested: it needs Linux) |
+| M12 | A revoked Mac returns with an invite it made earlier | Its invites end with it; any invite can be cancelled | SEC-014 |
+| M13 | A reused key trips the duplicate-key guard and stops SSH | A key already used by any account is refused | SEC-015 |
+| M14 | A new Mac on an unlisted port makes the server restart until it stops | Every slot's port is always listed; an invite needs its port listed first | MM41 |
+| M6 | One Mac takes or proves another Mac's port | Per-slot `permitlisten`, account and kernel guard; a proof names only the port that carried it | SEC-007, SEC-008, SEC-009 |
+| M7 | Every Mac is off and sites go direct | PAC lists only `PROXY` entries | MM1, MM23 |
+| M8 | A Mac away from home carries traffic | Monitor opens no forward; an unreadable mode file means monitor | SEC-010, MM17 |
+| M9 | Migration changes an enrolled identity | `adopt-slots` may only add | SEC-006 |
+| M10 | A Mac accepts an old or foreign domain list | It follows only the server's proven list, and never an older one | MM14, MM15, MM16 |
+| M11 | The code leaks through a process list or webview | The app passes it in the environment and copies only the invite it made itself | SEC-013 (`app/src-tauri/tests/devices.rs`) |
+
+**Left over.**
+
+- A Mac trusts the server for its domain list. A compromised server can therefore add public domains to every Mac's allowlist. The proxy still refuses private and home addresses and every port except 443.
+- Whoever sees an unused code before it expires can join as that Mac. Revoke removes them.
+- `join --code` shows the code in the local process list while it runs. Use `$SOCIAL_TUNNEL_JOIN_CODE` on shared machines.
+- The supervisor may now write the key directory. A supervisor compromise could add keys, limited by `sshd.conf` and the bind guards, which it cannot change.
+- The kernel guards and the new units have not been run on a Linux server for this change.
+
 ## Open questions
 
 Not asked interactively. Each answer may change a ranking:

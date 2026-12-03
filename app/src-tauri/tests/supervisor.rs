@@ -163,7 +163,7 @@ fn poll_for(sup: &mut Supervisor, sp: &mut dyn Spawner, status: &StatusRead, fro
 fn view_with(tracker: &Tracker, status: &StatusRead, doctor: Option<&Doctor>, child: Option<u32>, now: i64, checking: bool) -> TrayModel {
     model::view(
         tracker,
-        &Inputs { status, doctor, child_pid: child, spawned_at: None, now, checking, open_at_login: false },
+        &Inputs { status, doctor, child_pid: child, spawned_at: None, now, checking, open_at_login: false, fleet: None },
     )
 }
 
@@ -645,7 +645,7 @@ fn tray_c50_disconnected_or_blocked_runs_doctor_at_most_every_30_s() {
             spawned_at: sup.spawned_at(),
             now: T0,
             checking: false,
-            open_at_login: false,
+            open_at_login: false, fleet: None
         },
     );
     assert_eq!(sp.count(), 1);

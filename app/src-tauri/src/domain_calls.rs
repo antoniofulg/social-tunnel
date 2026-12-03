@@ -101,6 +101,13 @@ impl DomainCalls {
         self.state.lock().unwrap().scope
     }
 
+    /// For the tray's own read-only poll, which must not hold the call slot a user edit needs.
+    pub(crate) fn enrolled(&self) -> Option<(u64, EnrollmentToken)> {
+        let state = self.state.lock().unwrap();
+        (!state.closed && state.readable).then_some(())?;
+        state.enrollment.map(|token| (state.scope, token))
+    }
+
     pub(crate) fn ticket(&self, displayed: u64) -> Result<u64, DomainError> {
         self.state.lock().unwrap().authorize(displayed)?;
         Ok(displayed)

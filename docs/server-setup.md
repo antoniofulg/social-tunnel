@@ -67,7 +67,40 @@ function FindProxyForURL(url, host) {
 
 `ProxyPacMandatory` keeps Chrome from going direct when the PAC cannot be used. Restart Chrome, or reload `chrome://policy`, to apply it. Keep the PAC list and the home config's `domains` the same. If your platform firewalls the agents from local ports, allow `tcp/8888` (on agentes.chat: `agentes-runner services allow tcp/8888`).
 
-## 4. Pin the server's host key
+## 4. Several Macs (optional)
+
+Each Mac gets its own port, its own tunnel user and its own key. Never copy a private key from one Mac to another. Repeat steps 1 and 2 for the second Mac with `sotunnel2` and `8889`:
+
+```
+restrict,port-forwarding,permitlisten="127.0.0.1:8889",command="/usr/sbin/nologin" ssh-ed25519 AAAA... social-tunnel-2
+```
+
+```
+Match User sotunnel2
+    AllowTcpForwarding remote
+    PermitListen 127.0.0.1:8889
+    PermitOpen none
+    AllowStreamLocalForwarding no
+    GatewayPorts no
+    PermitTTY no
+    X11Forwarding no
+    AllowAgentForwarding no
+    ForceCommand /usr/sbin/nologin
+    ClientAliveInterval 30
+    ClientAliveCountMax 3
+```
+
+Then list both ports in the PAC, the first choice first:
+
+```js
+return "PROXY 127.0.0.1:8888; PROXY 127.0.0.1:8889";
+```
+
+Never add `DIRECT` to that line: with every Mac off, the chosen sites must fail. In the second Mac's config, set `user` to `sotunnel2`, `remotePort` to `8889`, and the same `hostKey` and `domains`.
+
+Chrome moves to the next port only when the first refuses the connection. It then skips the failed port for about five minutes. A Mac that answers but refuses a site does not trigger failover, so keep the `domains` lists the same on every Mac. This basic setup has no kernel port guard, no invites, no Mac list and no domain sync; the [protected package](../server/linux/README.md) has all four.
+
+## 5. Pin the server's host key
 
 Get the fingerprint from a trusted network and check it against the server's own `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`:
 

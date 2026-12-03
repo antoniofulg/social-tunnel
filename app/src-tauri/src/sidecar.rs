@@ -15,6 +15,10 @@ pub enum SidecarCall {
     Doctor { domain: Option<String> },
     Run,
     Domains(crate::domains::DomainCall, crate::domains::EnrollmentToken),
+    Devices(crate::devices::DeviceCall, crate::domains::EnrollmentToken),
+    Mode(crate::devices::DeviceMode),
+    /// The invite code is passed in the environment, never in argv.
+    Join,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +27,7 @@ pub enum ArgvError {
     InvalidConfigPath,
     InvalidRevision,
     InvalidOperation,
+    InvalidDevice,
 }
 
 /// The CLI's hostname grammar (`src/host.ts`): lower-cased, one trailing dot dropped, at most 253
@@ -56,6 +61,25 @@ pub fn argv(call: &SidecarCall, config: Option<&str>) -> Result<Vec<String>, Arg
                 return Err(ArgvError::InvalidHost);
             }
             vec!["doctor".into(), "--json".into(), "--domain".into(), host.clone()]
+        }
+        SidecarCall::Mode(mode) => vec!["mode".into(), "--set".into(), mode.name().into(), "--json".into()],
+        SidecarCall::Join => vec!["join".into(), "--json".into()],
+        SidecarCall::Devices(device, enrollment) => {
+            use crate::devices::{self, DeviceCall};
+            let mut args = vec!["devices".into()];
+            match device {
+                DeviceCall::List => args.push("list".into()),
+                DeviceCall::Invite { name, role } => {
+                    if !devices::valid_name(name) { return Err(ArgvError::InvalidDevice); }
+                    args.extend(["invite".into(), "--name".into(), name.clone(), "--role".into(), role.name().into()]);
+                }
+                DeviceCall::Promote(id) | DeviceCall::Revoke(id) => {
+                    if !devices::valid_id(id) && !(matches!(device, DeviceCall::Revoke(_)) && devices::valid_invite(id)) { return Err(ArgvError::InvalidDevice); }
+                    args.extend([if matches!(device, DeviceCall::Promote(_)) { "promote" } else { "revoke" }.into(), id.clone()]);
+                }
+            }
+            args.extend(["--json".into(), "--expected-enrollment".into(), enrollment.as_str().into()]);
+            args
         }
         SidecarCall::Domains(domain, enrollment) => {
             use crate::domains::{self, DomainCall, EditOperation};
@@ -105,6 +129,11 @@ pub struct CallOutput {
 
 pub trait Runner {
     fn run(&self, program: &Path, args: &[String], timeout: Duration, max_stdout: usize) -> CallOutput;
+
+    /// One extra environment variable, for a value that must stay out of argv.
+    fn run_with_env(&self, _program: &Path, _args: &[String], _env: (&str, &str), _timeout: Duration, _max_stdout: usize) -> CallOutput {
+        CallOutput::default()
+    }
 }
 
 /// Builds argv first; an argv error starts no process.
@@ -126,7 +155,11 @@ pub struct ProcessRunner;
 
 impl Runner for ProcessRunner {
     fn run(&self, program: &Path, args: &[String], timeout: Duration, max_stdout: usize) -> CallOutput {
-        run_process(program, args, timeout, max_stdout, None)
+        run_process(program, args, None, timeout, max_stdout, None)
+    }
+
+    fn run_with_env(&self, program: &Path, args: &[String], env: (&str, &str), timeout: Duration, max_stdout: usize) -> CallOutput {
+        run_process(program, args, Some(env), timeout, max_stdout, None)
     }
 }
 
@@ -138,19 +171,28 @@ impl Runner for CancellableRunner {
         if self.0.load(Ordering::SeqCst) {
             return CallOutput::default();
         }
-        run_process(program, args, timeout, max_stdout, Some(&self.0))
+        run_process(program, args, None, timeout, max_stdout, Some(&self.0))
+    }
+
+    fn run_with_env(&self, program: &Path, args: &[String], env: (&str, &str), timeout: Duration, max_stdout: usize) -> CallOutput {
+        if self.0.load(Ordering::SeqCst) {
+            return CallOutput::default();
+        }
+        run_process(program, args, Some(env), timeout, max_stdout, Some(&self.0))
     }
 }
 
 fn run_process(
     program: &Path,
     args: &[String],
+    env: Option<(&str, &str)>,
     timeout: Duration,
     max_stdout: usize,
     cancel: Option<&AtomicBool>,
 ) -> CallOutput {
     let mut child = match Command::new(program)
         .args(args)
+        .envs(env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
