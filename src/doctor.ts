@@ -6,6 +6,7 @@ import { loadConfig, loadKey, type Config, type KeyFs } from "./config";
 import { queryFleet } from "./device-cli";
 import type { FleetView } from "./device-protocol";
 import { readDomainEnrollment, readDomainRole, type ManagedEnrollment } from "./domain-enrollment";
+import { readActiveHome } from "./domain-runtime";
 import { domainRoleClient } from "./domain-wire";
 import { readMode } from "./mode";
 import { DEFAULTS, EXIT } from "./defaults";
@@ -338,7 +339,9 @@ export async function runDoctor(
         // This process can be fine while the running one is stuck. A site that is down for both proves nothing.
         const run = evaluateStatus(readState(statePath(configPath)), pidAlive, Date.now(), DEFAULTS.staleMs, config);
         const stuck = run.failing && normalizeHost(run.failing.host);
-        if (run.failing && stuck && isAllowed(stuck, config.domains) && await reaches(stuck)) {
+        // A managed run serves the server's list, which may be newer than the config's.
+        const served = [...config.domains, ...(enrollment && readActiveHome(enrollment, run.pid)?.domains || [])];
+        if (run.failing && run.pid !== null && stuck && isAllowed(stuck, served) && await reaches(stuck)) {
           return fail(`the running tunnel (pid ${run.pid}) cannot reach ${stuck}, but this check can; its requests fail since ${run.failing.since}, the last with ${run.failing.error}`,
             "Note the error above, then restart social-tunnel.", EXIT.down);
         }

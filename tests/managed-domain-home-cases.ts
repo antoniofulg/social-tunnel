@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
@@ -530,11 +530,19 @@ test("[domains C6] a run whose every request fails reports since when and why, u
     for (let i = 0; i < 5; i++) await ask();
     expect(managed.failing()).not.toBeNull();
     expect(managed.failing(Date.now() + 11 * 60_000)).toBeNull();
+    // After it expired, one failure is a new run of failures, not the old one again.
+    const later = Date.now() + 11 * 60_000;
+    setSystemTime(later);
+    await until(() => readActiveHome(enrollment, process.pid) !== null);
+    expect(await ask()).toContain("502");
+    expect(managed.failing()).toBeNull();
+    for (let i = 0; i < 4; i++) await ask();
+    expect(Date.parse(managed.failing()!.since)).toBeGreaterThanOrEqual(later);
     expect(logged).toContainEqual(["proxy request", { status: 502, host: "wikipedia.org", error: "ECONNREFUSED" }]);
     broken = false;
     expect(await ask()).toContain("200");
     expect(managed.failing()).toBeNull();
-  } finally { await managed.stop(); await f.close(); }
+  } finally { setSystemTime(); await managed.stop(); await f.close(); }
 });
 
 test("[domains C11] [domains C12] active needs both matching bytes and unexpired local evidence", async () => {

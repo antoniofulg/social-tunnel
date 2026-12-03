@@ -237,6 +237,7 @@ export function createManagedRun(options: ManagedRunOptions) {
       const { status, host } = entry;
       if (status === 200) failures = 0;
       else if (status === 502 || status === 504) {
+        if (Date.now() - failedAt >= FAILING_FOR_MS) failures = 0;
         failedAt = Date.now();
         failing = { since: failures++ === 0 ? new Date(failedAt).toISOString() : failing.since, host: host ?? "",
           error: sanitize(entry.error ?? (status === 504 ? "timeout" : "unknown")).slice(0, 100) };
