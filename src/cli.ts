@@ -220,6 +220,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
       const s = readState(statePath(configPath));
       if (s && isLiveRun(s, pidAlive, Date.now(), io.staleMs)) return fail(EXIT.usage, "running", "Quit the app or stop run first.", undefined, configPath);
       const result = leaveServer(configPath, io.homedir);
+      if (result === "running") return fail(EXIT.usage, "running", "Quit the app or stop run first.", undefined, configPath);
       if (result === "joining") return fail(EXIT.usage, "running", "A join is running on this Mac. Wait for it to finish.", undefined, configPath);
       if (result === "not_joined") return fail(EXIT.usage, "not_joined", "This Mac was not set up with join.", undefined, configPath);
       if (result === "unsafe_directory") return fail(EXIT.usage, "unsafe_directory", "The enrollment directory holds files join did not make.", undefined, configPath);

@@ -988,7 +988,14 @@ describe("pairing and the CLI end to end", () => {
     expect((await leave()).error.code).toBe("running");
     expect(existsSync(join(folder, "joined.json"))).toBe(true);
     rmSync(`${path}.join.lock`);
+    // Nor while a run that has not written its state yet holds the directory.
+    const runLock = join(dirname(path), "run.lock");
+    writeFileSync(runLock, `${process.pid}\n`, { mode: 0o600 });
+    expect((await leave()).error.code).toBe("running");
+    expect(existsSync(join(folder, "joined.json"))).toBe(true);
+    rmSync(runLock);
     expect((await leave()).ok).toBe(true);
+    expect([existsSync(runLock), existsSync(`${path}.join.lock`)]).toEqual([false, false]);
     expect([existsSync(folder), existsSync(`${path}.domains.json`)]).toEqual([false, false]);
   });
   test("[MM53] two joins at once: the second is refused and the first keeps its keys; a cut-short key is remade", async () => {

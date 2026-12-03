@@ -4,14 +4,15 @@ import { loadConfig } from "./config";
 import { protectedDirectory, syncDirectory } from "./domain-policy";
 import { inviteId } from "./device-protocol";
 import { wireObject } from "./domain-wire";
-import { claimRun, pidAlive, releaseRun } from "./state";
+import { DEFAULTS } from "./defaults";
+import { claimRun, lockPath, pidAlive, releaseRun } from "./state";
 
 // The files `join` and `run` make in the enrollment folder, and nothing else.
 const JOINED = /^((tunnel|editor|proxy)\.key|(runtime|live|join|joined)\.json)$/;
 // The temporary names a crash can leave behind.
 const LEFTOVER = /^(((tunnel|editor|proxy)\.key|(join|joined)\.json)\.|\.snapshot-)[0-9a-f]+$/;
 
-export type LeaveResult = "left" | "not_joined" | "joining" | "unsafe_directory";
+export type LeaveResult = "left" | "not_joined" | "joining" | "running" | "unsafe_directory";
 
 export const joinLock = (configPath: string) => `${configPath}.join.lock`;
 // A dead process, or a lock older than any join can last, no longer counts.
@@ -34,7 +35,12 @@ export function leaveServer(configPath: string, homedir: () => string): LeaveRes
   if (!entry(directory)?.isDirectory() || !joinMade(directory)) return "not_joined";
   // A join under way is about to use these keys.
   if (claimJoin(configPath) !== null) return "joining";
-  try { return leaveLocked(configPath, directory, homedir); } finally { releaseRun(joinLock(configPath)); }
+  try {
+    // A run that just started has the lock before it has written any state.
+    const run = lockPath(configPath);
+    if (claimRun(run, (pid, ageMs) => pid > 0 && pidAlive(pid) && ageMs <= DEFAULTS.staleMs) !== null) return "running";
+    try { return leaveLocked(configPath, directory, homedir); } finally { releaseRun(run); }
+  } finally { releaseRun(joinLock(configPath)); }
 }
 
 function leaveLocked(configPath: string, directory: string, homedir: () => string): LeaveResult {
