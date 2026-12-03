@@ -386,6 +386,24 @@ fn tray_c44_reconnect_terms_then_kills_at_five_seconds_and_resets_backoff() {
 }
 
 #[test]
+fn mm67_a_join_starts_the_tunnel_that_stopped_for_the_old_servers_key() {
+    let (mut sup, mut sp) = (Supervisor::default(), Fakes::default());
+    sup.on_status(&free(), T0, &mut sp);
+    sp.exit_last(Some(13), "");
+    sup.tick(T0, &mut sp);
+    sup.on_status(&free(), T0 + 60_000, &mut sp);
+    sup.tick(T0 + 60_000, &mut sp);
+    assert_eq!(sp.count(), 1, "it stays stopped until the user acts");
+    sup.reconnect(T0 + 61_000, &mut sp);
+    assert_eq!(sp.count(), 2);
+    // The old stop no longer counts: an ordinary exit restarts again.
+    sp.exit_last(Some(1), "");
+    sup.tick(T0 + 62_000, &mut sp);
+    sup.tick(T0 + 63_000, &mut sp);
+    assert_eq!(sp.count(), 3);
+}
+
+#[test]
 fn tray_c45_reconnect_cancels_a_pending_restart_and_spawns_at_once() {
     let (mut sup, mut sp) = (Supervisor::default(), Fakes::default());
     sup.on_status(&free(), T0, &mut sp);
