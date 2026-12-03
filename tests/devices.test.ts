@@ -421,6 +421,11 @@ describe("linux package", () => {
     now += EVICT_STALE_AFTER_MS;
     expect(young.judge([{ ...a, generation: 2 }, b])).toEqual([]);
     now -= EVICT_STALE_AFTER_MS;
+    // Only its dead session was judged: a working reconnect is welcome. One that is silent too is held out.
+    expect(eviction.heldOut("a")).toBe(false);
+    expect(evict([a, b])).toEqual([]);
+    now += EVICT_AFTER_MS;
+    expect(evict([a, b])).toEqual(["a"]);
     // It reconnects at once and stays held out, so the healthy Mac carries the route.
     now += HOLD_OUT_MS - 1;
     expect([evict([a, b]), eviction.heldOut("a")]).toEqual([[], true]);
@@ -456,6 +461,31 @@ describe("linux package", () => {
     expect(evict([a, b])).toEqual(["a"]);
     now += HOLD_OUT_MS;
     expect(eviction.heldOut("a")).toBe(false);
+  });
+  test("[MM61] after a shared outage a Mac whose dead session was ended may return at once", () => {
+    let now = 0;
+    const eviction = createForwardEviction(() => now);
+    const dead = { slot: "a", held: true, generation: 1, responsive: false, healthy: false };
+    const b = { slot: "b", held: true, generation: 1, responsive: true, healthy: true };
+    for (; now < 60_000; now += 4200) expect(eviction.judge([dead, { ...b, responsive: false, healthy: false }])).toEqual([]);
+    let ended: string[] = [];
+    for (const limit = now + 30_000; !ended.length && now < limit; now += 4200) ended = eviction.judge([dead, b]);
+    expect([ended, eviction.heldOut("a")]).toEqual([["a"], false]);
+    expect(eviction.judge([{ ...dead, generation: 2, responsive: true, healthy: true }, b])).toEqual([]);
+    expect(eviction.heldOut("a")).toBe(false);
+  });
+  test("[MM62] a new session does not inherit the silence of the one before it", () => {
+    let now = 0;
+    const eviction = createForwardEviction(() => now);
+    const a = { slot: "a", held: true, generation: 1, responsive: false, healthy: false };
+    const b = { slot: "b", held: true, generation: 1, responsive: true, healthy: true };
+    eviction.judge([a, b]);
+    now = EVICT_AFTER_MS - 1000;
+    expect(eviction.judge([{ ...a, generation: 2 }, b])).toEqual([]);
+    now += 10_000;
+    expect(eviction.judge([{ ...a, generation: 2 }, b])).toEqual([]);
+    now += EVICT_AFTER_MS - 10_000;
+    expect(eviction.judge([{ ...a, generation: 2 }, b])).toEqual(["a"]);
   });
   test("[MM50] the health check follows Chrome: next port only on a refused connection, in the policy's order", () => {
     const dir = tmp();
