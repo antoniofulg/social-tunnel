@@ -482,6 +482,48 @@ test("[domains C6] managed DNS cancels both outstanding DNS queries on abort", a
   expect(cancelled).toBe(1);
 });
 
+test("[domains C6] a failed DNS lookup keeps its reason, and one answering family is enough", async () => {
+  const fails = (code: string) => async (): Promise<string[]> => { throw Object.assign(new Error(code), { code }); };
+  const query = (resolve4: () => Promise<string[]>) => ({ resolve4, resolve6: fails("ENODATA"), cancel() {} });
+  const signal = new AbortController().signal;
+  await expect(resolveManagedHost("wikipedia.org", signal, query(fails("ECONNREFUSED")))).rejects.toThrow("ECONNREFUSED");
+  expect(await resolveManagedHost("wikipedia.org", signal, query(async () => ["8.8.8.8"]))).toEqual(["8.8.8.8"]);
+});
+
+test("[domains C6] a run whose every request fails reports since when and why, until one works", async () => {
+  const f = await sshFixture(() => {});
+  const enrollment = f.enroll();
+  const noop = async () => error("unavailable");
+  const logged: unknown[] = [];
+  let broken = true;
+  const managed = createManagedRun({ enrollment, pollMs: 10, log: (message, fields) => void logged.push([message, fields]), client: {
+    inspect: async () => ok({ epoch: EPOCH, proxyGeneration: GEN, active: INITIAL, activeForMs: 5000, lastRevision: 0,
+      state: "ready", pending: null, history: [] }),
+    begin: noop, receipt: noop, attest: noop, propose: noop, reconcile: noop,
+  }, resolve: async () => { if (broken) throw Object.assign(new Error("dns"), { code: "ECONNREFUSED" }); return ["8.8.8.8"]; }, dial: async () => pair()[0] });
+  const ask = async () => {
+    const [client, stream] = pair();
+    managed.handle(stream);
+    const head = new Promise<string>((resolve) => client.once("data", (b: Buffer) => resolve(b.toString())));
+    client.write("CONNECT wikipedia.org:443 HTTP/1.1\r\n\r\n");
+    const text = await head;
+    client.destroy();
+    return text;
+  };
+  try {
+    managed.onState("connected");
+    await until(() => readActiveHome(enrollment, process.pid) !== null);
+    for (let i = 0; i < 4; i++) expect(await ask()).toContain("502");
+    expect(managed.failing()).toBeNull();
+    expect(await ask()).toContain("502");
+    expect(managed.failing()).toEqual({ since: expect.any(String), error: "ECONNREFUSED" });
+    expect(logged).toContainEqual(["proxy request", { status: 502, host: "wikipedia.org", error: "ECONNREFUSED" }]);
+    broken = false;
+    expect(await ask()).toContain("200");
+    expect(managed.failing()).toBeNull();
+  } finally { await managed.stop(); await f.close(); }
+});
+
 test("[domains C11] [domains C12] active needs both matching bytes and unexpired local evidence", async () => {
   const f = await sshFixture(() => {});
   try {

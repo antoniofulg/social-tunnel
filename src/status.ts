@@ -7,6 +7,7 @@ export interface StatusView {
   since: string | null;
   retryAt: string | null;
   pid: number | null;
+  failing?: { since: string; error: string };
   exit: number;
 }
 
@@ -50,7 +51,7 @@ export function evaluateStatus(
     return isLiveRun(s, alive, now, staleMs) ? { ...STOPPED, reason: "config_changed", pid: s.pid } : STOPPED;
   }
   const live = alive(s.pid);
-  const view = { state: s.state, reason: s.reason, since: s.since, retryAt: s.retryAt, pid: live ? s.pid : null };
+  const view = { state: s.state, reason: s.reason, since: s.since, retryAt: s.retryAt, pid: live ? s.pid : null, ...(s.failing && { failing: s.failing }) };
   if (s.state === "blocked" && s.reason === "host_key_mismatch") {
     return { ...view, exit: EXIT.hostKeyMismatch };
   }

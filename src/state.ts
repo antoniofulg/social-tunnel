@@ -18,6 +18,8 @@ export interface State {
   reason: string | null;
   since: string;
   retryAt: string | null;
+  // Set while every request this run carries fails.
+  failing?: { since: string; error: string } | null;
   server: { host: string; port: number };
   remotePort: number;
   updatedAt: string;
@@ -48,6 +50,7 @@ export function readState(path: string): State | null {
     (s.reason === null || str(s.reason)) &&
     str(s.since) &&
     (s.retryAt === null || str(s.retryAt)) &&
+    (s.failing === undefined || s.failing === null || (str(s.failing.since) && str(s.failing.error))) &&
     typeof s.server === "object" &&
     s.server !== null &&
     str(s.server.host) &&

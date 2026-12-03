@@ -10,6 +10,7 @@ import { domainRoleClient } from "./domain-wire";
 import { readMode } from "./mode";
 import { DEFAULTS, EXIT } from "./defaults";
 import { isAllowed, normalizeHost } from "./host";
+import { sanitize } from "./log";
 import { withTimeout, type Dialer, type Resolver } from "./proxy";
 import { pidAlive, readState, statePath } from "./state";
 import { evaluateStatus } from "./status";
@@ -315,6 +316,12 @@ export async function runDoctor(
       hop: "egress",
       run: async () => {
         if (monitor) return skip("monitor mode: this Mac carries no traffic");
+        // This process can be fine while the running one is stuck, so ask what the run itself saw.
+        const run = evaluateStatus(readState(statePath(configPath)), pidAlive, Date.now(), DEFAULTS.staleMs, config);
+        if (run.failing) {
+          return fail(`every request through the running tunnel (pid ${run.pid}) has failed since ${sanitize(run.failing.since)}; the last error was ${sanitize(run.failing.error)}`,
+            "Note the error above, then restart social-tunnel.", EXIT.down);
+        }
         const host = config.domains[0]!;
         const failed = fail(
           `no connection from this computer to ${host}:443`,

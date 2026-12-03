@@ -106,6 +106,8 @@ export interface TunnelOptions extends ConnectOptions {
   // Retry timer; returns a cancel function. Tests replace it to read the delay.
   schedule?: (fn: () => void, ms: number) => () => void;
   heartbeatMs?: number;
+  // When every request began to fail, or null while some work.
+  failing?: () => { since: string; error: string } | null;
   // Called on every heartbeat, after state.json is rewritten.
   onHeartbeat?: () => void;
   backoffMs?: readonly number[];
@@ -161,6 +163,7 @@ export function startTunnel(options: TunnelOptions): Tunnel {
       retryAt: retryInMs === undefined ? null : new Date(now + retryInMs).toISOString(),
       server: { host: config.server.host, port: config.server.port },
       remotePort,
+      ...(options.failing && { failing: options.failing() }),
       updatedAt: stamp,
     };
     persist();
@@ -168,7 +171,7 @@ export function startTunnel(options: TunnelOptions): Tunnel {
     options.onState?.(current);
   };
   const heartbeat = setInterval(() => {
-    current = { ...current, updatedAt: new Date().toISOString() };
+    current = { ...current, ...(options.failing && { failing: options.failing() }), updatedAt: new Date().toISOString() };
     persist();
     options.onHeartbeat?.();
   }, options.heartbeatMs ?? DEFAULTS.heartbeatMs);

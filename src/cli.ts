@@ -356,6 +356,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
         io.stdout(
           `state: ${view.state}${view.reason ? ` (${sanitize(view.reason)})` : ""}\n` +
             (view.since ? `since: ${sanitize(view.since)}\n` : "") +
+            (view.failing ? `every request fails since: ${sanitize(view.failing.since)} (${sanitize(view.failing.error)})\n` : "") +
             (view.retryAt ? `retry at: ${sanitize(view.retryAt)}\n` : "") +
             `server: ${server.host}:${server.port}\n` +
             `remote port: ${config.remotePort}\n` +
@@ -437,7 +438,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
         if (enrollment && managedClient) {
           try {
             managedRun = createManagedRun({ enrollment, client: managedClient,
-              resolve: io.managedResolve ?? resolveManagedHost, dial: io.managedDial ?? dialManagedAddress, pollMs: io.managedPollMs });
+              resolve: io.managedResolve ?? resolveManagedHost, dial: io.managedDial ?? dialManagedAddress, pollMs: io.managedPollMs, log });
           } catch { return fail(EXIT.usage, "not_ready", "managed runtime cannot safely resume its journal"); }
         }
         let switched = false;
@@ -454,6 +455,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
           log,
           heartbeatMs: io.heartbeatMs,
           onState: managedRun && (({ state }) => managedRun.onState(state)),
+          failing: managedRun && (() => managedRun.failing()),
           onHeartbeat: () => refreshRun(lock),
         });
         const watch = setInterval(() => {

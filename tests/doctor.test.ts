@@ -149,6 +149,19 @@ test("[C48] with no live run the forward hop requests the forward and then cance
   ]);
 });
 
+test("[C49] the egress hop fails while the running tunnel reports that every request fails", async () => {
+  const env = await locked();
+  const since = new Date(Date.now() - 60_000).toISOString();
+  writeFileSync(env.statePath, JSON.stringify({ ...liveState(env), failing: { since, error: "ECONNREFUSED" } }));
+  const { code, hop } = await doctor(env.path, seams().io);
+  expect(code).toBe(10);
+  expect(hop("egress")).toMatchObject({ ok: false, skipped: false });
+  expect(hop("egress").detail).toContain(since);
+  expect(hop("egress").detail).toContain("ECONNREFUSED");
+  writeFileSync(env.statePath, JSON.stringify({ ...liveState(env), failing: null }));
+  expect((await doctor(env.path, seams().io)).hop("egress")).toMatchObject({ ok: true });
+});
+
 test("[C49] the egress hop resolves the first domain and connects on 443, and an unreachable host fails within the timeout", async () => {
   const domains = (c: Record<string, any>) => (c.domains = ["linkedin.com", "instagram.com"]);
   const reachable = seams();

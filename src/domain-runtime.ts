@@ -3,6 +3,7 @@ import { readDomainLocal, writeDomainLocal, type ManagedEnrollment } from "./dom
 import { createProofOutbox } from "./domain-proof-outbox";
 import { domainDigest, domainUInt, operationIdFormat, proofHost, wireObject, type DomainClient } from "./domain-wire";
 import { normalizeManagedDomain, parseDomainRevision, parseManagedDomainSnapshot, type ManagedDomainSnapshot } from "./managed-domains";
+import type { Log } from "./log";
 import { createManagedProxy, type Dialer } from "./proxy";
 import type { ProxyPublicationReceipt } from "./domain-publisher";
 import type { TunnelState } from "./state";
@@ -187,7 +188,11 @@ interface ManagedRunOptions {
   resolve(host: string, signal: AbortSignal): Promise<string[]>;
   dial: Dialer;
   pollMs?: number;
+  log?: Log;
 }
+
+// One site being down must not read as a broken Mac.
+const FAILING_AFTER = 5;
 
 export function createManagedRun(options: ManagedRunOptions) {
   const { client, enrollment } = options;
@@ -206,6 +211,8 @@ export function createManagedRun(options: ManagedRunOptions) {
   let settling = false;
   let busy: Promise<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let failures = 0;
+  let failing = { since: "", error: "" };
   let acknowledged: { receipt: ProxyPublicationReceipt; incarnation: number } | undefined;
   const canaries = createProofOutbox((proof) => client.attest(proof));
   const bound = { version: 1, binding: enrollment.binding, enrollment: enrollment.enrollment, epoch: enrollment.epoch } as const;
@@ -224,7 +231,13 @@ export function createManagedRun(options: ManagedRunOptions) {
   const proxy = createManagedProxy({
     resolve: options.resolve, dial: options.dial,
     trafficReady: () => !stopping && (allow || performance.now() < matcherUntil),
-    log: ({ status, host }) => {
+    log: (entry) => {
+      const { status, host } = entry;
+      if (status === 200) failures = 0;
+      else if (status === 502 || status === 504) {
+        failing = { since: failures++ === 0 ? new Date().toISOString() : failing.since, error: entry.error ?? "timeout" };
+        options.log?.("proxy request", entry);
+      }
       if (status !== 403 || !proofHost(host) || !connected || stopping || settling || (fleet && unsaved)) return;
       canaries.observe({ enrollment: enrollment.enrollment, epoch: enrollment.epoch, generation: enrollment.proxyGeneration,
         revision: active.revision, domainsDigest: digest(active), host });
@@ -331,6 +344,7 @@ export function createManagedRun(options: ManagedRunOptions) {
 
   return {
     handle: proxy.handle,
+    failing: () => failures >= FAILING_AFTER ? failing : null,
     onState(state: TunnelState) {
       matcherUntil = 0;
       if (state === "connected" && !stopping) {
