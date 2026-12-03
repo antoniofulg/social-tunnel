@@ -106,8 +106,8 @@ export interface TunnelOptions extends ConnectOptions {
   // Retry timer; returns a cancel function. Tests replace it to read the delay.
   schedule?: (fn: () => void, ms: number) => () => void;
   heartbeatMs?: number;
-  // When every request began to fail, or null while some work.
-  failing?: () => { since: string; error: string } | null;
+  // Since when the latest requests all fail, or null.
+  failing?: () => { since: string; host: string; error: string } | null;
   // Called on every heartbeat, after state.json is rewritten.
   onHeartbeat?: () => void;
   backoffMs?: readonly number[];

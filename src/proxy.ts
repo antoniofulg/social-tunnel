@@ -342,7 +342,7 @@ function channelHandler(options: ManagedOptions, allows: (host: string) => boole
         release();
         return remote.destroy();
       }
-      if (managed && remote.destroyed) return refuse(502, host);
+      if (managed && remote.destroyed) return refuse(502, host, "connection_closed");
       options.log?.({ status: 200, host });
       if (managed?.stopped) return;
 

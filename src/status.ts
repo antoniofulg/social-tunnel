@@ -1,4 +1,5 @@
 import { DEFAULTS, EXIT } from "./defaults";
+import { sanitize } from "./log";
 import type { State } from "./state";
 
 export interface StatusView {
@@ -7,7 +8,7 @@ export interface StatusView {
   since: string | null;
   retryAt: string | null;
   pid: number | null;
-  failing?: { since: string; error: string };
+  failing?: { since: string; host: string; error: string };
   exit: number;
 }
 
@@ -51,7 +52,7 @@ export function evaluateStatus(
     return isLiveRun(s, alive, now, staleMs) ? { ...STOPPED, reason: "config_changed", pid: s.pid } : STOPPED;
   }
   const live = alive(s.pid);
-  const view = { state: s.state, reason: s.reason, since: s.since, retryAt: s.retryAt, pid: live ? s.pid : null, ...(s.failing && { failing: s.failing }) };
+  const view = { state: s.state, reason: s.reason, since: s.since, retryAt: s.retryAt, pid: live ? s.pid : null, ...(s.failing && { failing: { since: sanitize(s.failing.since), host: sanitize(s.failing.host), error: sanitize(s.failing.error) } }) };
   if (s.state === "blocked" && s.reason === "host_key_mismatch") {
     return { ...view, exit: EXIT.hostKeyMismatch };
   }

@@ -205,17 +205,19 @@ const HOLD_OUT_MAX_MS = 5 * 60_000;
 const AWAY_MS = 30_000;
 // Long enough for every new forward to be asked at least twice.
 const SETTLE_MS = 10_000;
-// A dead session says nothing about the next one, so the first silent one is only ended. A Mac that comes
+// A dead session says nothing about the next one, so a silent one is only ended, once in five minutes. A Mac that comes
 // back broken, or answers with an old list, is held out for a while, longer each time, so the healthy Mac
 // carries the route. Being healthy clears its record, and it is never held out alone.
 export function createForwardEviction(now = () => performance.now()) {
-  const bad = new Map<string, { silent: number | null; stale: number | null; until: number; strikes: number; spared: boolean; generation: number; seen: number }>();
+  const bad = new Map<string, { silent: number | null; stale: number | null; until: number; strikes: number; generation: number; seen: number }>();
+  // Outlives the record: one healthy moment must not earn a flapping Mac a free pass every time.
+  const spared = new Map<string, number>();
   const forwards = new Map<string, { generation: number; at: number }>();
   const out = (slot: string) => now() < (bad.get(slot)?.until ?? -Infinity);
   return {
     heldOut: out,
     // A new Mac in this slot starts clean.
-    forget: (slot: string) => void bad.delete(slot),
+    forget: (slot: string) => { bad.delete(slot); spared.delete(slot); },
     judge(slots: readonly { slot: string; held: boolean; generation?: number; responsive: boolean; healthy: boolean }[]): string[] {
       return slots.flatMap(({ slot, held, generation = 0, responsive, healthy }) => {
         if (!held) forwards.delete(slot);
@@ -235,13 +237,14 @@ export function createForwardEviction(now = () => performance.now()) {
         // The wait counts only while another Mac could take over: after a shared outage the first one back
         // must not cost the others their place.
         const silent = was?.generation === generation ? was.silent : null;
-        const entry = { silent: responsive ? null : backup ? silent ?? now() : now(), stale: backup ? was?.stale ?? now() : now(), until: was?.until ?? -Infinity, strikes: was?.strikes ?? 0, spared: was?.spared ?? false, generation, seen: now() };
+        const entry = { silent: responsive ? null : backup ? silent ?? now() : now(), stale: backup ? was?.stale ?? now() : now(), until: was?.until ?? -Infinity, strikes: was?.strikes ?? 0, generation, seen: now() };
         bad.set(slot, entry);
         const due = (entry.silent !== null && now() - entry.silent >= EVICT_AFTER_MS) || now() - entry.stale >= EVICT_STALE_AFTER_MS;
         if (!due || !backup || now() - forwards.get(slot)!.at < SETTLE_MS) return [];
-        const spare = !responsive && !entry.spared;
+        const spare = !responsive && entry.strikes === 0 && now() - (spared.get(slot) ?? -Infinity) > HOLD_OUT_MAX_MS;
+        if (spare) spared.set(slot, now());
         bad.set(slot, { silent: null, stale: null, until: spare ? -Infinity : now() + Math.min(HOLD_OUT_MAX_MS, HOLD_OUT_MS * 2 ** entry.strikes),
-          strikes: entry.strikes + (spare ? 0 : 1), spared: entry.spared || spare, generation, seen: now() });
+          strikes: entry.strikes + (spare ? 0 : 1), generation, seen: now() });
         return [slot];
       });
     },

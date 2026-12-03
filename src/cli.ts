@@ -356,7 +356,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
         io.stdout(
           `state: ${view.state}${view.reason ? ` (${sanitize(view.reason)})` : ""}\n` +
             (view.since ? `since: ${sanitize(view.since)}\n` : "") +
-            (view.failing ? `every request fails since: ${sanitize(view.failing.since)} (${sanitize(view.failing.error)})\n` : "") +
+            (view.failing ? `latest requests fail since: ${view.failing.since} (${view.failing.host}: ${view.failing.error})\n` : "") +
             (view.retryAt ? `retry at: ${sanitize(view.retryAt)}\n` : "") +
             `server: ${server.host}:${server.port}\n` +
             `remote port: ${config.remotePort}\n` +

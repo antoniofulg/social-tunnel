@@ -3,7 +3,7 @@ import { readDomainLocal, writeDomainLocal, type ManagedEnrollment } from "./dom
 import { createProofOutbox } from "./domain-proof-outbox";
 import { domainDigest, domainUInt, operationIdFormat, proofHost, wireObject, type DomainClient } from "./domain-wire";
 import { normalizeManagedDomain, parseDomainRevision, parseManagedDomainSnapshot, type ManagedDomainSnapshot } from "./managed-domains";
-import type { Log } from "./log";
+import { sanitize, type Log } from "./log";
 import { createManagedProxy, type Dialer } from "./proxy";
 import type { ProxyPublicationReceipt } from "./domain-publisher";
 import type { TunnelState } from "./state";
@@ -191,8 +191,9 @@ interface ManagedRunOptions {
   log?: Log;
 }
 
-// One site being down must not read as a broken Mac.
+// A few failures in a row, and recent: what failed yesterday says nothing about now.
 const FAILING_AFTER = 5;
+const FAILING_FOR_MS = 10 * 60_000;
 
 export function createManagedRun(options: ManagedRunOptions) {
   const { client, enrollment } = options;
@@ -212,7 +213,8 @@ export function createManagedRun(options: ManagedRunOptions) {
   let busy: Promise<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let failures = 0;
-  let failing = { since: "", error: "" };
+  let failedAt = 0;
+  let failing = { since: "", host: "", error: "" };
   let acknowledged: { receipt: ProxyPublicationReceipt; incarnation: number } | undefined;
   const canaries = createProofOutbox((proof) => client.attest(proof));
   const bound = { version: 1, binding: enrollment.binding, enrollment: enrollment.enrollment, epoch: enrollment.epoch } as const;
@@ -235,7 +237,9 @@ export function createManagedRun(options: ManagedRunOptions) {
       const { status, host } = entry;
       if (status === 200) failures = 0;
       else if (status === 502 || status === 504) {
-        failing = { since: failures++ === 0 ? new Date().toISOString() : failing.since, error: entry.error ?? "timeout" };
+        failedAt = Date.now();
+        failing = { since: failures++ === 0 ? new Date(failedAt).toISOString() : failing.since, host: host ?? "",
+          error: sanitize(entry.error ?? (status === 504 ? "timeout" : "unknown")).slice(0, 100) };
         options.log?.("proxy request", entry);
       }
       if (status !== 403 || !proofHost(host) || !connected || stopping || settling || (fleet && unsaved)) return;
@@ -344,11 +348,12 @@ export function createManagedRun(options: ManagedRunOptions) {
 
   return {
     handle: proxy.handle,
-    failing: () => failures >= FAILING_AFTER ? failing : null,
+    failing: (now = Date.now()) => failures >= FAILING_AFTER && now - failedAt < FAILING_FOR_MS ? failing : null,
     onState(state: TunnelState) {
       matcherUntil = 0;
       if (state === "connected" && !stopping) {
         connected = true;
+        failures = 0;
         incarnation++;
         kick();
       } else {

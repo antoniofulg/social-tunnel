@@ -490,6 +490,10 @@ test("[domains C6] a failed DNS lookup keeps its reason, and one answering famil
   expect(await resolveManagedHost("wikipedia.org", signal, query(async () => ["8.8.8.8"]))).toEqual(["8.8.8.8"]);
 });
 
+test("[domains C6] a refused dial keeps its reason", async () => {
+  await expect(dialManagedAddress("127.0.0.1", await freePort())).rejects.toMatchObject({ code: "ECONNREFUSED" });
+});
+
 test("[domains C6] a run whose every request fails reports since when and why, until one works", async () => {
   const f = await sshFixture(() => {});
   const enrollment = f.enroll();
@@ -516,7 +520,16 @@ test("[domains C6] a run whose every request fails reports since when and why, u
     for (let i = 0; i < 4; i++) expect(await ask()).toContain("502");
     expect(managed.failing()).toBeNull();
     expect(await ask()).toContain("502");
-    expect(managed.failing()).toEqual({ since: expect.any(String), error: "ECONNREFUSED" });
+    const { since, ...rest } = managed.failing()!;
+    expect(rest).toEqual({ host: "wikipedia.org", error: "ECONNREFUSED" });
+    // A new connection starts clean, and an old failure says nothing about now.
+    managed.onState("reconnecting");
+    managed.onState("connected");
+    expect(managed.failing()).toBeNull();
+    await until(() => readActiveHome(enrollment, process.pid) !== null);
+    for (let i = 0; i < 5; i++) await ask();
+    expect(managed.failing()).not.toBeNull();
+    expect(managed.failing(Date.now() + 11 * 60_000)).toBeNull();
     expect(logged).toContainEqual(["proxy request", { status: 502, host: "wikipedia.org", error: "ECONNREFUSED" }]);
     broken = false;
     expect(await ask()).toContain("200");

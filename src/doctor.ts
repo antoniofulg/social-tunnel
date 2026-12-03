@@ -10,7 +10,6 @@ import { domainRoleClient } from "./domain-wire";
 import { readMode } from "./mode";
 import { DEFAULTS, EXIT } from "./defaults";
 import { isAllowed, normalizeHost } from "./host";
-import { sanitize } from "./log";
 import { withTimeout, type Dialer, type Resolver } from "./proxy";
 import { pidAlive, readState, statePath } from "./state";
 import { evaluateStatus } from "./status";
@@ -316,27 +315,32 @@ export async function runDoctor(
       hop: "egress",
       run: async () => {
         if (monitor) return skip("monitor mode: this Mac carries no traffic");
-        // This process can be fine while the running one is stuck, so ask what the run itself saw.
-        const run = evaluateStatus(readState(statePath(configPath)), pidAlive, Date.now(), DEFAULTS.staleMs, config);
-        if (run.failing) {
-          return fail(`every request through the running tunnel (pid ${run.pid}) has failed since ${sanitize(run.failing.since)}; the last error was ${sanitize(run.failing.error)}`,
-            "Note the error above, then restart social-tunnel.", EXIT.down);
-        }
         const host = config.domains[0]!;
         const failed = fail(
           `no connection from this computer to ${host}:443`,
           "Check this computer's internet connection and DNS.",
           EXIT.down,
         );
-        const giveUp = new AbortController();
-        try {
-          const addresses = await withTimeout(deps.resolve(host), timeoutMs);
-          const address = addresses.find((a) => !isRefusedAddress(a));
-          if (address === undefined) return failed;
-          (await withTimeout(deps.dial(address, 443, giveUp.signal), timeoutMs, (late) => late.destroy())).destroy();
-        } catch {
-          giveUp.abort();
-          return failed;
+        const reaches = async (name: string) => {
+          const giveUp = new AbortController();
+          try {
+            const addresses = await withTimeout(deps.resolve(name), timeoutMs);
+            const address = addresses.find((a) => !isRefusedAddress(a));
+            if (address === undefined) return false;
+            (await withTimeout(deps.dial(address, 443, giveUp.signal), timeoutMs, (late) => late.destroy())).destroy();
+            return true;
+          } catch {
+            giveUp.abort();
+            return false;
+          }
+        };
+        if (!(await reaches(host))) return failed;
+        // This process can be fine while the running one is stuck. A site that is down for both proves nothing.
+        const run = evaluateStatus(readState(statePath(configPath)), pidAlive, Date.now(), DEFAULTS.staleMs, config);
+        const stuck = run.failing && normalizeHost(run.failing.host);
+        if (run.failing && stuck && isAllowed(stuck, config.domains) && await reaches(stuck)) {
+          return fail(`the running tunnel (pid ${run.pid}) cannot reach ${stuck}, but this check can; its requests fail since ${run.failing.since}, the last with ${run.failing.error}`,
+            "Note the error above, then restart social-tunnel.", EXIT.down);
         }
         return pass(`${host}:443 is reachable from this computer`);
       },

@@ -21,12 +21,13 @@ export const dialManagedAddress: Dialer = async (address, port, signal) => {
   signal?.throwIfAborted();
   const socket = net.connect({ host: address, port });
   const { promise, resolve, reject } = Promise.withResolvers<net.Socket>();
+  let failure: Error | undefined;
   const abort = () => socket.destroy();
   signal?.addEventListener("abort", abort, { once: true });
-  socket.on("error", abort);
+  socket.on("error", (err) => { failure = err; abort(); });
   socket.once("close", () => {
     signal?.removeEventListener("abort", abort);
-    reject(new Error("managed dial closed"));
+    reject(failure ?? new Error("managed dial closed"));
   });
   socket.once("connect", () => {
     signal?.removeEventListener("abort", abort);

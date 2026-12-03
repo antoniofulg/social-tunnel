@@ -474,6 +474,36 @@ describe("linux package", () => {
     expect(eviction.judge([{ ...dead, generation: 2, responsive: true, healthy: true }, b])).toEqual([]);
     expect(eviction.heldOut("a")).toBe(false);
   });
+  test("[MM63] a Mac that is healthy for a moment and then silent again is still held out", () => {
+    let now = 0;
+    const eviction = createForwardEviction(() => now);
+    const a = { slot: "a", held: true, generation: 0, responsive: false, healthy: false };
+    const b = { slot: "b", held: true, generation: 1, responsive: true, healthy: true };
+    let held = 0;
+    for (let cycle = 0; cycle < 10; cycle++) {
+      a.generation++;
+      eviction.judge([{ ...a, responsive: true, healthy: true }, b]);
+      let ended: string[] = [];
+      for (let i = 0; i < 10 && !ended.length; i++) { now += 4200; ended = eviction.judge([a, b]); }
+      expect(ended).toEqual(["a"]);
+      if (eviction.heldOut("a")) { held++; now += HOLD_OUT_MS; }
+    }
+    expect(held).toBeGreaterThanOrEqual(7);
+  });
+  test("[MM64] a Mac already held out for an old list gets no free pass when it falls silent", () => {
+    let now = 0;
+    const eviction = createForwardEviction(() => now);
+    const a = { slot: "a", held: true, generation: 1, responsive: true, healthy: false };
+    const b = { slot: "b", held: true, generation: 1, responsive: true, healthy: true };
+    eviction.judge([a, b]);
+    now += EVICT_STALE_AFTER_MS;
+    expect(eviction.judge([a, b])).toEqual(["a"]);
+    now += HOLD_OUT_MS;
+    eviction.judge([{ ...a, responsive: false }, b]);
+    now += EVICT_AFTER_MS;
+    expect(eviction.judge([{ ...a, responsive: false }, b])).toEqual(["a"]);
+    expect(eviction.heldOut("a")).toBe(true);
+  });
   test("[MM62] a new session does not inherit the silence of the one before it", () => {
     let now = 0;
     const eviction = createForwardEviction(() => now);

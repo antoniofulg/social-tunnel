@@ -149,16 +149,24 @@ test("[C48] with no live run the forward hop requests the forward and then cance
   ]);
 });
 
-test("[C49] the egress hop fails while the running tunnel reports that every request fails", async () => {
+test("[C49] the egress hop blames the running tunnel only when doctor itself reaches the site that fails there", async () => {
   const env = await locked();
   const since = new Date(Date.now() - 60_000).toISOString();
-  writeFileSync(env.statePath, JSON.stringify({ ...liveState(env), failing: { since, error: "ECONNREFUSED" } }));
-  const { code, hop } = await doctor(env.path, seams().io);
-  expect(code).toBe(10);
-  expect(hop("egress")).toMatchObject({ ok: false, skipped: false });
-  expect(hop("egress").detail).toContain(since);
-  expect(hop("egress").detail).toContain("ECONNREFUSED");
-  writeFileSync(env.statePath, JSON.stringify({ ...liveState(env), failing: null }));
+  const state = (failing: unknown) => writeFileSync(env.statePath, JSON.stringify({ ...liveState(env), failing }));
+  const host = `www.${env.config.domains[0]}`;
+  state({ since, host, error: "ECONNREFUSED" });
+  const stuck = await doctor(env.path, seams().io);
+  expect(stuck.code).toBe(10);
+  expect(stuck.hop("egress")).toMatchObject({ ok: false, skipped: false });
+  for (const text of [since, host, "ECONNREFUSED"]) expect(stuck.hop("egress").detail).toContain(text);
+  // The site is down for doctor too, or is not on the list: the tunnel is not to blame.
+  const down = seams();
+  expect((await doctor(env.path, { ...down.io, resolve: async (name) => name === host ? [] : down.io.resolve!(name) })).hop("egress")).toMatchObject({ ok: true });
+  state({ since, host: "example.org", error: "ECONNREFUSED" });
+  const other = seams();
+  expect((await doctor(env.path, other.io)).hop("egress")).toMatchObject({ ok: true });
+  expect(other.lookups).not.toContain("example.org");
+  state(null);
   expect((await doctor(env.path, seams().io)).hop("egress")).toMatchObject({ ok: true });
 });
 
