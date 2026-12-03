@@ -808,7 +808,14 @@ describe("modes", () => {
 });
 
 // A whole server in one process: pinned SSH, one account per role, and the real registry behind it.
-async function fleetServer(options: { old?: boolean } = {}) {
+function liveRun(files: { path: string; statePath: string }, failing: unknown = null) {
+  const { server, remotePort } = JSON.parse(readFileSync(files.path, "utf8"));
+  const now = new Date().toISOString();
+  writeFileSync(files.statePath, JSON.stringify({ version: 1, pid: process.pid, state: "connected", reason: null, since: now, retryAt: null,
+    server: { host: server.host, port: server.port }, remotePort, updatedAt: now, failing }));
+}
+
+async function fleetServer(options: { old?: boolean; down?: boolean } = {}) {
   const portA = await freePort();
   const portB = await freePort();
   const f = registryFixture({ ports: [portA, portB] });
@@ -850,7 +857,7 @@ async function fleetServer(options: { old?: boolean } = {}) {
           channel.on("end", () => {
             const identity = user === "join" ? { role: "joiner", enrollment: ENROLL, epoch: 1 } as const
               : { role: "editor", enrollment: ENROLL, epoch: 1, slot: user.slice(0, 6) } as const;
-            const out = isDeviceVerb(verb) ? f.registry.dispatch(identity, verb, JSON.parse(data), f.fleet) : { ok: false, code: "not_ready" };
+            const out = options.down ? { ok: false, code: "unavailable" } : isDeviceVerb(verb) ? f.registry.dispatch(identity, verb, JSON.parse(data), f.fleet) : { ok: false, code: "not_ready" };
             if (verb === "join" && drops-- > 0) return conn.end();
             channel.exit(0);
             channel.end(JSON.stringify(out) + "\n");
@@ -1040,6 +1047,30 @@ describe("pairing and the CLI end to end", () => {
       expect((await s.second(["join"], { SOCIAL_TUNNEL_JOIN_CODE: code })).json().ok).toBe(true);
     } finally { await s.close(); }
   }, 30000);
+  test("[MM65] doctor skips the Mac list when a single Mac's tunnel is off, and reports it when it is on", async () => {
+    const s = await fleetServer({ down: true });
+    try {
+      const authority = async () => (await s.first(["doctor"])).json().hops.find((h: any) => h.hop === "authority");
+      expect(await authority()).toMatchObject({ skipped: true, detail: "not checked: this Mac's tunnel is not running" });
+      liveRun(s.files);
+      expect(await authority()).toMatchObject({ ok: false, skipped: false });
+    } finally { await s.close(); }
+  });
+  test("[MM66] doctor blames a stuck run for a site that only the run's live list has", async () => {
+    const s = await fleetServer();
+    try {
+      const loaded = loadConfig(s.files.path, readFileSync, () => s.files.dir);
+      if (!loaded.ok) throw new Error(loaded.message);
+      const { readDomainEnrollment, writeDomainLocal } = await import("../src/domain-enrollment");
+      const enrollment = readDomainEnrollment(s.files.path, loaded.config)!;
+      liveRun(s.files, { since: new Date().toISOString(), host: "wipo.int", error: "ECONNREFUSED" });
+      const egress = async () => (await s.first(["doctor"])).json().hops.find((h: any) => h.hop === "egress");
+      expect(await egress()).toMatchObject({ ok: true });
+      writeDomainLocal(enrollment, "state", { version: 1, binding: enrollment.binding, enrollment: enrollment.enrollment, epoch: enrollment.epoch,
+        generation: enrollment.proxyGeneration, pid: process.pid, at: Date.now(), expiresAt: Date.now() + 5000, active: { revision: 5, domains: ["wipo.int"] } });
+      expect(await egress()).toMatchObject({ ok: false, skipped: false });
+    } finally { await s.close(); }
+  });
   test("[MM54] a server from before device commands reads as a single-Mac server, not as broken", async () => {
     const s = await fleetServer({ old: true });
     try {
