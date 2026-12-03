@@ -1071,6 +1071,46 @@ describe("pairing and the CLI end to end", () => {
       expect(await egress()).toMatchObject({ ok: false, skipped: false });
     } finally { await s.close(); }
   });
+  // The app's Rust tests read this file, so they parse what the CLI really prints.
+  // After a deliberate change: ST_UPDATE_REPLIES=1 bun test tests/devices.test.ts -t MM68
+  test("[MM68] the replies the app's tests use are the ones the CLI prints", async () => {
+    const s = await fleetServer();
+    try {
+      const seen: Record<string, { exit: number; body: any }> = {};
+      const names = new Map<string, string>();
+      const [portA, portB] = [...s.f.fleet.ports];
+      const stable = (text: string) => names.get(text) ?? text;
+      const keep = (name: string, r: { code: number; json: () => any }) => {
+        const body = r.json();
+        if (body.code) Object.assign(body, { code: "stj1.ab-_", joinCommand: body.joinCommand.replace(body.code, "stj1.ab-_") });
+        if (body.configPath) body.configPath = "/c";
+        delete body.doctor;
+        delete body.server;
+        seen[name] = { exit: r.code, body: JSON.parse(JSON.stringify(body, (key, v) => key === "expiresAt" ? "2027-01-01T00:00:00.000Z"
+          : typeof v === "string" && /^[di]-[0-9a-f]{16}$/.test(v) ? stable(v) : typeof v === "number" && v === portA ? 8888 : typeof v === "number" && v === portB ? 8889 : v)) };
+        return r.json();
+      };
+      const self = (await s.first(["devices", "list"])).json().devices[0].id;
+      names.set(self, "d-00000000000000aa");
+      const made = (await s.first(["devices", "invite", "--name", "MacBook", "--role", "fallback"]));
+      names.set(made.json().invite.id, "i-00000000000000aa");
+      keep("invite", made);
+      keep("list-invited", await s.first(["devices", "list"]));
+      const joined = await s.second(["join"], { SOCIAL_TUNNEL_JOIN_CODE: made.json().code });
+      const other = joined.json().device.id;
+      names.set(other, "d-00000000000000bb");
+      keep("join", joined);
+      keep("list", await s.first(["devices", "list"]));
+      keep("promote", await s.first(["devices", "promote", other]));
+      keep("revoke", await s.first(["devices", "revoke", other]));
+      keep("revoke-unknown", await s.first(["devices", "revoke", "d-00000000000000ff"]));
+      keep("mode", await s.first(["mode", "--set", "monitor"]));
+      keep("join-used", await cli(["join", "--code", made.json().code, "--json", "--config", join(tmp(), "config.json")]));
+      const file = join(import.meta.dir, "../app/src-tauri/tests/fixtures/cli-replies.json");
+      if (process.env.ST_UPDATE_REPLIES) writeFileSync(file, JSON.stringify(seen, null, 2) + "\n");
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(seen);
+    } finally { await s.close(); }
+  }, 30000);
   test("[MM54] a server from before device commands reads as a single-Mac server, not as broken", async () => {
     const s = await fleetServer({ old: true });
     try {
