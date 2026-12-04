@@ -19,6 +19,7 @@ import { DOMAIN_COMMANDS, DOMAIN_VERBS, isDeviceVerb, ROLE_VERBS, type DomainVer
 import { createManagedRun } from "../src/domain-runtime";
 import { domainRoleClient } from "../src/domain-wire";
 import { parseManagedDomainSnapshot } from "../src/managed-domains";
+import { leaveServer } from "../src/leave";
 import { modePath, readMode, writeMode } from "../src/mode";
 import { readState } from "../src/state";
 import { main } from "../src/cli";
@@ -826,6 +827,7 @@ async function fleetServer(options: { old?: boolean; down?: boolean } = {}) {
   writeFileSync(join(f.keysDir, "home-a-rcpt"), `restrict ssh-ed25519 ${blob(proxyA.public)}\n`);
   const conns = new Set<Connection>();
   let drops = 0;
+  let joining: (() => void) | undefined;
   const forwards: [string, number][] = [];
   const server = new Server({ hostKeys: [host.private] }, (conn) => {
     conns.add(conn);
@@ -858,6 +860,7 @@ async function fleetServer(options: { old?: boolean; down?: boolean } = {}) {
             const identity = user === "join" ? { role: "joiner", enrollment: ENROLL, epoch: 1 } as const
               : { role: "editor", enrollment: ENROLL, epoch: 1, slot: user.slice(0, 6) } as const;
             const out = options.down ? { ok: false, code: "unavailable" } : isDeviceVerb(verb) ? f.registry.dispatch(identity, verb, JSON.parse(data), f.fleet) : { ok: false, code: "not_ready" };
+            if (verb === "join") { joining?.(); joining = undefined; }
             if (verb === "join" && drops-- > 0) return conn.end();
             channel.exit(0);
             channel.end(JSON.stringify(out) + "\n");
@@ -887,7 +890,7 @@ async function fleetServer(options: { old?: boolean; down?: boolean } = {}) {
   const first = (argv: string[]) => cli([...argv, "--json", "--config", files.path], io);
   const secondPath = join(tmp(), "nested", "config.json");
   const second = (argv: string[], env = {}) => cli([...argv, "--json", "--config", secondPath], { ...io, env });
-  return { ...f, f, files, first, second, secondPath, hostKey, forwards, loseReplies: (n: number) => { drops = n; },
+  return { ...f, f, files, first, second, secondPath, hostKey, forwards, loseReplies: (n: number) => { drops = n; }, onJoin: (run: () => void) => { joining = run; },
     close: async () => { for (const c of conns) c.end(); await new Promise<void>((r) => server.close(() => r())); } };
 }
 
@@ -1047,6 +1050,95 @@ describe("pairing and the CLI end to end", () => {
       expect((await s.second(["join"], { SOCIAL_TUNNEL_JOIN_CODE: code })).json().ok).toBe(true);
     } finally { await s.close(); }
   }, 30000);
+  test("[MM70] a join whose last step fails puts back the domain file and the mode it replaced", async () => {
+    const s = await fleetServer();
+    try {
+      const { code } = (await s.first(["devices", "invite", "--name", "B", "--role", "fallback"])).json();
+      mkdirSync(dirname(s.secondPath), { recursive: true, mode: 0o700 });
+      const metadata = `${s.secondPath}.domains.json`;
+      writeFileSync(metadata, "before", { mode: 0o600 });
+      writeMode(s.secondPath, "monitor");
+      // A config made by hand appears while the server answers.
+      s.onJoin(() => writeFileSync(s.secondPath, "by hand", { mode: 0o600 }));
+      const lost = await s.second(["join", "--mode", "active"], { SOCIAL_TUNNEL_JOIN_CODE: code });
+      expect(lost.json().error.code).toBe("already_configured");
+      expect(readFileSync(s.secondPath, "utf8")).toBe("by hand");
+      expect([readFileSync(metadata, "utf8"), readMode(s.secondPath)]).toEqual(["before", "monitor"]);
+      // A mode file others could write meant monitor. Putting it back must not make it trusted.
+      rmSync(s.secondPath);
+      writeFileSync(modePath(s.secondPath), JSON.stringify({ version: 1, mode: "active" }));
+      chmodSync(modePath(s.secondPath), 0o666);
+      s.onJoin(() => writeFileSync(s.secondPath, "by hand", { mode: 0o600 }));
+      await s.second(["join", "--mode", "active"], { SOCIAL_TUNNEL_JOIN_CODE: code });
+      expect(readMode(s.secondPath)).toBe("monitor");
+      // With nothing there before, nothing is left either.
+      for (const path of [metadata, modePath(s.secondPath), s.secondPath]) rmSync(path);
+      s.onJoin(() => writeFileSync(s.secondPath, "by hand", { mode: 0o600 }));
+      await s.second(["join", "--mode", "monitor"], { SOCIAL_TUNNEL_JOIN_CODE: code });
+      expect([existsSync(metadata), existsSync(modePath(s.secondPath))]).toEqual([false, false]);
+      rmSync(s.secondPath);
+      expect((await s.second(["join"], { SOCIAL_TUNNEL_JOIN_CODE: code })).json().joined).toBe(true);
+    } finally { await s.close(); }
+  }, 30000);
+  test("[MM71] a second invite never deletes keys the server may have accepted, and a refused one blocks nothing", async () => {
+    const s = await fleetServer();
+    try {
+      const invite = async () => (await s.first(["devices", "invite", "--name", "B", "--role", "fallback"])).json();
+      const join_ = async (code: string) => (await s.second(["join"], { SOCIAL_TUNNEL_JOIN_CODE: code })).json();
+      const key = () => readFileSync(`${s.secondPath}.domains/tunnel.key`, "utf8");
+      // Refused before the server kept anything: the next invite starts over.
+      const cancelled = await invite();
+      await s.first(["devices", "revoke", cancelled.invite.id]);
+      expect((await join_(cancelled.code)).error.code).toBe("invite_invalid");
+      const { code } = await invite();
+      s.loseReplies(1);
+      expect((await join_(code)).error.code).toBe("unavailable");
+      const sent = key();
+      const other = encodeInviteCode({ ...decodeInviteCode(code)!, inviteId: "i-00000000000000ee" });
+      expect((await join_(other)).error.code).toBe("unsafe_directory");
+      expect(key()).toBe(sent);
+      // A refusal after a lost reply proves nothing: the first try may have enrolled these keys.
+      const id = (await s.first(["devices", "list"])).json().devices.find((d: any) => !d.self).id;
+      await s.first(["devices", "revoke", id]);
+      expect((await join_(code)).error.code).toBe("invite_invalid");
+      expect((await join_(other)).error.code).toBe("unsafe_directory");
+      expect(key()).toBe(sent);
+      // The way out is explicit.
+      expect((await s.second(["leave"])).code).toBe(0);
+      expect((await join_((await invite()).code)).joined).toBe(true);
+    } finally { await s.close(); }
+  }, 30000);
+  test("[MM72] run reads its files again once it holds the lock, so a leave in between is seen", async () => {
+    const s = await fleetServer();
+    try {
+      const { code } = (await s.first(["devices", "invite", "--name", "B", "--role", "fallback"])).json();
+      await s.second(["join"], { SOCIAL_TUNNEL_JOIN_CODE: code });
+      const { keyPath } = JSON.parse(readFileSync(s.secondPath, "utf8"));
+      let left: string | undefined;
+      const run = await cli(["run", "--json", "--config", s.secondPath], { readFile: (path) => {
+        const bytes = readFileSync(path);
+        if ((path === keyPath || typeof path === "number") && left === undefined) left = leaveServer(s.secondPath, () => "/nonexistent-home");
+        return bytes;
+      } });
+      expect(left).toBe("left");
+      expect([run.code, run.json().error.code]).toEqual([2, "config_invalid"]);
+      expect(existsSync(join(dirname(s.secondPath), "run.lock"))).toBe(false);
+    } finally { await s.close(); }
+  }, 30000);
+  test("[MM73] a run started during a leave says so, and keeps the code the app waits on", async () => {
+    const files = writeConfig();
+    const lock = join(files.dir, "run.lock");
+    writeFileSync(lock, `${process.pid}\n`, { mode: 0o600 });
+    const run = async () => (await cli(["run", "--json", "--config", files.path])).json().error;
+    expect((await run()).message).toContain("social-tunnel run (pid");
+    writeFileSync(`${files.path}.join.lock`, `${process.pid}\n`, { mode: 0o600 });
+    const during = await run();
+    expect(during.code).toBe("already_running");
+    expect(during.message).toBe("A leave is running on this Mac. Wait for it to finish.");
+    // A join by some other process does not turn a live run into a leave.
+    writeFileSync(`${files.path}.join.lock`, `${process.ppid}\n`, { mode: 0o600 });
+    expect((await run()).message).toContain("social-tunnel run (pid");
+  });
   test("[MM65] doctor skips the Mac list when a single Mac's tunnel is off, and reports it when it is on", async () => {
     const s = await fleetServer({ down: true });
     try {

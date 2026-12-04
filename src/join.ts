@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { closeSync, constants, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { utils } from "ssh2";
 import { loadConfig } from "./config";
@@ -9,7 +9,7 @@ import { captureDomainSelection, enrollmentBinding, managedKeyFingerprint } from
 import { protectedDirectory, syncDirectory } from "./domain-policy";
 import { domainRoleClient, wireObject } from "./domain-wire";
 import { EXIT } from "./defaults";
-import { writeMode } from "./mode";
+import { modePath, readMode, writeMode } from "./mode";
 import { claimJoin, joinLock } from "./leave";
 import { pidAlive, readState, releaseRun, statePath } from "./state";
 import { isLiveRun } from "./status";
@@ -21,6 +21,8 @@ const refuse = (code: "already_configured" | "unsafe_directory" | "not_ready" | 
   ({ ok: false, code, message, exit });
 
 const ROLES = ["tunnel", "editor", "proxy"] as const;
+// Answers that mean the server looked at the request and recorded nothing.
+const REFUSED = new Set(["invite_invalid", "unauthorized", "host_key_mismatch", "invalid_request"]);
 const exists = (path: string) => !!lstatSync(path, { throwIfNoEntry: false });
 
 function create(path: string, data: string | Buffer) {
@@ -40,23 +42,29 @@ function publicBody(key: Buffer): string | null {
 
 // This Mac's three keys, made here and never sent. A join that was interrupted keeps its keys, because
 // the server may already have recorded them; a different invite starts over.
-function prepareKeys(directory: string, invite: string): Record<(typeof ROLES)[number], Buffer> {
+// `sent`: an earlier try of this same invite sent these keys and never learned what the server did.
+function prepareKeys(directory: string, invite: string) {
+  let sent = false;
   const marker = join(directory, "join.json");
   if (exists(directory)) {
     // Before anything in it is read or removed.
     protectedDirectory(directory, true);
-    let started: unknown;
-    try { started = wireObject(JSON.parse(readFileSync(marker, "utf8")))?.inviteId; } catch { started = undefined; }
-    // The server accepted these keys, perhaps for a config that was removed by hand since. Only the same
-    // invite continues; anything else waits until the user runs leave.
-    if (exists(join(directory, "joined.json")) && started !== invite) throw new Error("an earlier join is still there; run leave first");
+    let record: Record<string, unknown> | null = null;
+    try { record = wireObject(JSON.parse(readFileSync(marker, "utf8"))); } catch {}
+    const started = record?.inviteId;
+    sent = started === invite && record?.sent === true;
+    // The server accepted these keys, or may have: their reply never came. Only the same invite
+    // continues; anything else waits until the user runs leave.
+    if ((exists(join(directory, "joined.json")) || record?.sent === true) && started !== invite) {
+      throw new Error("an earlier join is still there; run leave first");
+    }
     // Only a directory this command made, for an enrollment that never finished, is ever cleared.
     // Empty: a join stopped before it wrote anything.
     if (!inviteId(started) && readdirSync(directory).length > 0) throw new Error("an enrollment directory is already there");
     if (started !== invite) for (const role of ROLES) rmSync(join(directory, `${role}.key`), { force: true });
   } else mkdirSync(directory, { mode: 0o700 });
   protectedDirectory(directory, true);
-  replace(marker, JSON.stringify({ version: 1, inviteId: invite }));
+  if (!sent) replace(marker, JSON.stringify({ version: 1, inviteId: invite }));
   const key = (role: (typeof ROLES)[number]) => {
     const path = join(directory, `${role}.key`);
     if (exists(path)) {
@@ -74,7 +82,23 @@ function prepareKeys(directory: string, invite: string): Record<(typeof ROLES)[n
   };
   const keys = { tunnel: key("tunnel"), editor: key("editor"), proxy: key("proxy") };
   syncDirectory(directory);
-  return keys;
+  return { keys, sent };
+}
+
+// Puts back the domain file this join replaced, with the access it had.
+function restoreFile(path: string): () => void {
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (!info) return () => rmSync(path, { force: true });
+  if (!info.isFile()) throw new Error(`${path} is not a plain file`);
+  const before = readFileSync(path);
+  return () => { replace(path, before); chmodSync(path, info.mode & 0o777); };
+}
+
+// By meaning and not by bytes: a mode file that was not trusted meant monitor, and must not come back trusted.
+function restoreMode(configPath: string): () => void {
+  if (!exists(modePath(configPath))) return () => rmSync(modePath(configPath), { force: true });
+  const before = readMode(configPath);
+  return () => writeMode(configPath, before);
 }
 
 export async function joinServer(text: string, configPath: string, options: {
@@ -103,9 +127,14 @@ export async function joinServer(text: string, configPath: string, options: {
 
   async function joinLocked(): Promise<JoinResult> {
   if (exists(configPath)) return already();
-  let keys: ReturnType<typeof prepareKeys>;
+  let keys: ReturnType<typeof prepareKeys>["keys"];
+  let sentBefore: boolean;
+  const marker = (sent: boolean) => {
+    replace(join(directory, "join.json"), JSON.stringify({ version: 1, inviteId: code.inviteId, ...(sent && { sent }) }));
+    syncDirectory(directory);
+  };
   try {
-    keys = prepareKeys(directory, code.inviteId);
+    ({ keys, sent: sentBefore } = prepareKeys(directory, code.inviteId));
   } catch (err) {
     return refuse("unsafe_directory", `This Mac's enrollment files cannot be created beside ${configPath}: ${err instanceof Error ? err.message : "unknown error"}`);
   }
@@ -114,8 +143,16 @@ export async function joinServer(text: string, configPath: string, options: {
     const client = domainRoleClient("joiner", { host: code.host, port: code.port, user: code.user, hostKey: code.hostKey, key: invite.key },
       options.timeoutMs);
     const bodies = { tunnel: publicBody(keys.tunnel), editor: publicBody(keys.editor), proxy: publicBody(keys.proxy) };
+    // Before the keys leave this Mac: from here the server may hold them even if no reply comes.
+    marker(true);
     const reply = await client.device("join", { inviteId: code.inviteId, proof: invite.proof, keys: bodies });
-    if (!reply.ok) return reply.code === "unauthorized" ? deviceFailure("invite_invalid") : wireDeviceFailure(reply.code);
+    if (!reply.ok) {
+      // A plain refusal of the first try means the server kept nothing. After a lost reply it proves nothing.
+      if (!sentBefore && REFUSED.has(reply.code)) marker(false);
+      return reply.code === "unauthorized" ? deviceFailure("invite_invalid") : wireDeviceFailure(reply.code);
+    }
+    // The permanent record that leave needs before it deletes anything here. First, so a crash cannot skip it.
+    replace(join(directory, "joined.json"), JSON.stringify({ version: 1, inviteId: code.inviteId }));
     const grant = parseJoinGrant(reply.value);
     if (!grant || grant.enrollment !== code.enrollment) return deviceFailure("unavailable");
     const domains = [...grant.baseline.domains];
@@ -128,21 +165,27 @@ export async function joinServer(text: string, configPath: string, options: {
     const loaded = loadConfig(configPath, () => Buffer.from(configText), options.homedir);
     if (!loaded.ok) return deviceFailure("unavailable");
     const role = (name: "editor" | "proxy") => ({ user: grant.users[name], fingerprint: managedKeyFingerprint(keys[name]) });
-    replace(metadata, JSON.stringify({ version: 1, enrollment: grant.enrollment, epoch: grant.epoch, proxyGeneration: grant.proxyGeneration,
-      binding: enrollmentBinding(configPath, loaded.config), tunnelKey: managedKeyFingerprint(keys.tunnel),
-      editor: role("editor"), proxy: role("proxy"), baseline: { revision: grant.baseline.revision, domains } }));
-    if (options.mode) writeMode(configPath, options.mode);
-    // The permanent record that leave needs before it deletes anything here. First, so a crash cannot skip it.
-    replace(join(directory, "joined.json"), JSON.stringify({ version: 1, inviteId: code.inviteId }));
+    // Both come before the config, so a config never works without them. If the config cannot be
+    // written they go back to what they were.
+    const undos = [restoreFile(metadata), ...(options.mode ? [restoreMode(configPath)] : [])];
     // The config is the commit point. link() refuses to replace a config that appeared meanwhile.
     const temp = `${configPath}.${randomBytes(8).toString("hex")}`;
+    let committed = false;
     try {
+      replace(metadata, JSON.stringify({ version: 1, enrollment: grant.enrollment, epoch: grant.epoch, proxyGeneration: grant.proxyGeneration,
+        binding: enrollmentBinding(configPath, loaded.config), tunnelKey: managedKeyFingerprint(keys.tunnel),
+        editor: role("editor"), proxy: role("proxy"), baseline: { revision: grant.baseline.revision, domains } }));
+      if (options.mode) writeMode(configPath, options.mode);
       create(temp, configText);
       try { linkSync(temp, configPath); } catch (err) {
         if ((err as NodeJS.ErrnoException).code === "EEXIST") return already();
         throw err;
       }
-    } finally { rmSync(temp, { force: true }); }
+      committed = true;
+    } finally {
+      rmSync(temp, { force: true });
+      if (!committed) for (const undo of undos) undo();
+    }
     syncDirectory(dirname(configPath));
     rmSync(join(directory, "join.json"), { force: true });
     // A run that stopped for this server's old key would still be reported; the code just pinned the new one.
