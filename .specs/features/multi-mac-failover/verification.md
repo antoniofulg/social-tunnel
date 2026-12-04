@@ -2,7 +2,7 @@
 
 Date: 2026-12-03, updated 2026-12-04. Code: PRs #6, #7 and #8 (v0.3.0), and the branch `feat/v031-test-fixes` (v0.3.1).
 
-**Result: one Mac with the real server works. It is not ready to call done.** The cause of the stuck run is still unknown. Nothing was tested with two real Macs.
+**Result: the real server works with one Mac, and failover from the first Mac to the second works. It is not ready to call done.** The cause of the stuck run is still unknown, and several two-Mac tests remain.
 
 ## Real server, one Mac
 
@@ -28,7 +28,23 @@ From 3 Dec 23:20 to 4 Dec 00:26 the supervisor did not restart on its own and no
 
 Chrome also contacts `accounts.meta.com` from Instagram and Facebook pages. It was not on the list, so it went direct from the server's address. The owner chose to add `meta.com`; it now goes through the tunnel.
 
-Server grown to two slots on 4 Dec with `adopt-slots`, at the owner's request: about 15 s offline. Afterwards `doctor` passed, four listed sites opened, Chrome's policy listed both ports, and an unrelated user could bind neither port. Only one Mac is enrolled, so failover is still untested. Two things were missing on that server: nothing recreated the `/run` directories at boot, and the agents' firewall allowed only the first port. Both were added. A reboot was not tested.
+Server grown to two slots on 4 Dec with `adopt-slots`, at the owner's request: about 15 s offline. Afterwards `doctor` passed, four listed sites opened, Chrome's policy listed both ports, and an unrelated user could bind neither port. Two things were missing on that server: nothing recreated the `/run` directories at boot, and the agents' firewall allowed only the first port. Both were added. A reboot was not tested.
+
+## Two real Macs, 4 Dec
+
+A second Mac joined by invite in monitor mode, then switched to active. Both Macs share one home network. The first Mac ran v0.3.1. The second was told to use v0.3.0; its version was not checked from here.
+
+| Test | Result |
+| --- | --- |
+| Join, and both Macs listed | Passed |
+| First Mac's app closed: the second takes over | Passed, 9 s |
+| Five listed pages while the second Mac routes | No listed site was reached directly. Four opened; TikTok gave its usual short page |
+| First Mac's app opened again: it routes again | Passed, 9 s |
+| `promote`, the other direction, both Macs off | Not tested |
+| A domain edit reaching the other Mac | Not tested |
+| Sleep, a Mac that hangs, removing a Mac | Not tested |
+
+The first failover attempt is not counted: the check read every port but the first as direct, and the state reader failed.
 
 ## Fixed in v0.3.1
 
@@ -106,7 +122,7 @@ Two fresh reviews found nothing of high severity. The first found two medium pro
 
 | Item | Reason |
 | --- | --- |
-| Tests 1 to 15: real join, failover, sleep, reboot | Need a second Mac and the server's version 2 setup |
+| The rest of tests 1 to 15, such as sleep and a server reboot | Not run yet |
 | Network, VPN or DNS change; hours of use | Would disturb a laptop in daily use, or need more time |
 | Going back to an older version | Steps written, never practiced |
 | Tests 16 to 18: half-broken Mac, crash recovery, role epoch | The owner chose no throwaway server |
