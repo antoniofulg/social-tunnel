@@ -615,12 +615,17 @@ async function failingRun(sites: string[], domains: string[]) {
   const f = await sshFixture(() => {});
   const enrollment = f.enroll();
   const noop = async () => error("unavailable");
-  const s = { now: 0, list: { revision: 0, domains: INITIAL.domains }, down: false,
+  const s = { now: 0, list: { revision: 0, domains: INITIAL.domains }, down: false, inspected: () => {},
     resolve: async (_host: string, _signal: AbortSignal): Promise<string[]> => [],
     dial: async (_address: string, _port: number, _signal?: AbortSignal) => pair()[0] };
   const managed = createManagedRun({ enrollment, pollMs: 10, now: () => s.now, client: {
-    inspect: async () => s.down ? error("unavailable") : ok({ epoch: EPOCH, proxyGeneration: GEN, active: s.list, activeForMs: 5000, lastRevision: s.list.revision,
-      state: "ready", pending: null, history: [], fleet: true }),
+    inspect: async () => {
+      if (s.down) return error("unavailable");
+      const { list } = s;
+      s.inspected();
+      return ok({ epoch: EPOCH, proxyGeneration: GEN, active: list, activeForMs: 5000, lastRevision: list.revision,
+        state: "ready", pending: null, history: [], fleet: true });
+    },
     begin: noop, receipt: noop, attest: noop, propose: noop, reconcile: noop,
   }, resolve: (host, signal) => s.resolve(host, signal), dial: (a, p, signal) => s.dial(a, p, signal) });
   const ask = async (host: string) => {
@@ -690,6 +695,24 @@ test("[domains C6] the run's own try needs open traffic and ends with the connec
     await until(() => readActiveHome(s.enrollment, process.pid) !== null);
     for (let i = 0; i < 12; i++) await s.ask(`s${i}.wikipedia.org`);
     expect(s.managed.failing()!.sites.map((x) => x.host)).toEqual([4, 5, 6, 7, 8, 9, 10, 11].map((i) => `s${i}.wikipedia.org`));
+  } finally { await s.close(); }
+});
+
+test("[domains C6] while a new list is not confirmed yet, the run tries no site itself", async () => {
+  const s = await failingRun(["wikipedia.org"], []);
+  let tried = 0;
+  s.resolve = async () => { tried++; return []; };
+  try {
+    // The new list is taken over, and the server then goes silent before it is confirmed.
+    s.list = { revision: 1, domains: ["mozilla.org", "wikipedia.org"] };
+    s.inspected = () => { s.down = true; };
+    await until(() => s.down);
+    await until(() => readActiveHome(s.enrollment, process.pid) === null);
+    expect(await s.ask("wikipedia.org")).toContain("403");
+    s.now += 31_000;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(s.managed.failing()).not.toBeNull();
+    expect(tried).toBe(0);
   } finally { await s.close(); }
 });
 

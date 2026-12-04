@@ -366,7 +366,7 @@ export function createManagedRun(options: ManagedRunOptions) {
   // A site can come back while nobody asks for it. This run then finds out by itself, so it is not
   // blamed for a failure that is over. A try that fails changes nothing.
   async function reaches(host: string, signal: AbortSignal): Promise<boolean> {
-    const open = () => !signal.aborted && !settling && active.allows(host);
+    const open = () => !signal.aborted && active.allows(host);
     if (!open()) return false;
     const address = (await options.resolve(host, signal)).find((a) => !isRefusedAddress(a));
     if (address === undefined || !open()) return false;
