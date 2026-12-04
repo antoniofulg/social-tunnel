@@ -269,6 +269,51 @@ Proof: run native | mm68_the_app_reads_what_the_cli_really_prints ... ok
 **C87** - A lost enrollment ends the Mac list
 Proof: `cargo test --lib` | mm69_a_lost_enrollment_ends_the_mac_list_even_when_the_config_is_unchanged ... ok
 
+**C88** - A failed last step of join is undone
+Proof: run core | [MM70]
+
+**C89** - A second invite keeps keys that were sent
+Proof: run core | [MM71]
+
+**C90** - Run reads its files under the lock
+Proof: run core | [MM72]
+
+**C91** - A run during a leave says so
+Proof: run core | [MM73]
+
+**C92** - A join that worked or timed out is checked again
+Proof: run native | mm74_a_join_that_worked_or_timed_out_is_checked_again_and_one_that_failed_is_not ... ok
+
+**C93** - The check after a join is a new one
+Proof: `cargo test --test supervisor` | mm75_the_check_after_a_join_waits_for_an_older_check_and_then_runs_its_own ... ok
+
+**C94** - The Mac list is dropped with its enrollment
+Proof: run native | mm76_the_mac_list_is_dropped_when_its_enrollment_changes_or_is_lost_and_old_reads_do_not_return ... ok
+
+**C95** - A failure found after a join is shown
+Proof: run UI | [MM77]
+
+**C96** - A timed-out join shows its result when known
+Proof: run UI | [MM78]
+
+**C97** - Screens show the server's real list, promotion and revoke
+Proof: run UI | [MM79]
+
+**C98** - Screens show a real invite and a refused revoke
+Proof: run UI | [MM80]
+
+**C99** - Screens show a real join and a used code
+Proof: run UI | [MM81]
+
+**C100** - A join result ends with a new join and with time
+Proof: run UI | [MM82]
+
+**C101** - A leave ends the join result
+Proof: run UI | [MM83]
+
+**C102** - A removed Mac's processes end on Linux
+Proof: the command in `tests/linux-sessions-proof.ts` | [M5]
+
 ## Not proven here
 
-The real server ingress refusing a joiner's other commands (it needs root); a route change through a real authority and Chrome; ended SSH sessions on revoke; the eBPF guards, the systemd units and `adopt-slots` on a real Linux server; failover in a real Chrome; macOS tray clicks by hand.
+The real server ingress refusing a joiner's other commands (it needs root); a route change through a real authority and Chrome; real SSH sessions ending on revoke; the eBPF guards, the systemd units and `adopt-slots` on a real Linux server; failover in a real Chrome; macOS tray clicks by hand.
