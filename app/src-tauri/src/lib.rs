@@ -1,6 +1,7 @@
 //! social-tunnel menu bar app. The CLI is the only tunnel, status and check implementation; this
 //! crate runs it as a sidecar and draws its state (AGENTS.md).
 
+pub mod after_join;
 pub mod devices;
 mod domain_calls;
 pub mod doctor;
@@ -14,10 +15,12 @@ pub mod sidecar;
 pub mod status;
 pub mod supervisor;
 
+use after_join::AfterJoin;
+pub use after_join::CheckWhenUp;
 use driver::{Driver, Icon, PollGate, Snapshot, TraySink, FRAME_MS, POLL_MS};
 use domain_calls::{ConfigStamp, DomainCalls};
 use doctor::{Clipboard, Doctors};
-use devices::{DeviceCall, DeviceCode, DeviceError, DeviceMode, DeviceReply, DeviceRole, FleetView, Invite};
+use devices::{DeviceCall, DeviceCode, DeviceError, DeviceMode, DeviceReply, DeviceRole, FleetList, FleetView, Invite};
 use domains::{DomainCall, DomainError, DomainView, ErrorCode};
 use model::{Doctor, Entry, Inputs, TrayImage, Tracker};
 use sidecar::{CancellableRunner, SidecarCall};
@@ -86,11 +89,9 @@ struct Core {
     /// The last model showed the lock-down alarm (criterion 88).
     lockdown: bool,
     open_at_login: bool,
-    /// The enrolled Macs, and the enrollment generation they were read under.
-    fleet: Option<(u64, FleetView)>,
-    /// Order of the status and fleet reads already shown; an older one that ends later is dropped.
+    fleet: FleetList,
+    /// The newest status read already shown; an older one that ends later is dropped.
     status_seen: u64,
-    fleet_seen: u64,
 }
 
 struct AppState {
@@ -107,27 +108,11 @@ struct AppState {
     reads: AtomicU64,
     /// Join ends with a doctor run on the port `run` would take, so nothing starts `run` until then.
     joining: AtomicBool,
-    /// Set by a join: check once its tunnel is up. Earlier, the check and `run` would want the same port.
-    check_when_up: Mutex<Option<CheckWhenUp>>,
+    after_join: AfterJoin,
     /// The last invite, so Copy can reach the clipboard without giving the webview clipboard access.
     invite: Mutex<Option<Invite>>,
     /// Bumped to stop the running frame timer.
     timer_generation: Arc<AtomicU64>,
-}
-
-/// The check after a join. The server needs a few seconds to see a new tunnel, so it waits that long.
-#[derive(Default)]
-pub struct CheckWhenUp {
-    up_since: Option<i64>,
-}
-
-impl CheckWhenUp {
-    pub const SETTLE_MS: i64 = 10_000;
-
-    pub fn due(&mut self, up: bool, now: i64) -> bool {
-        self.up_since = if up { self.up_since.or(Some(now)) } else { None };
-        self.up_since.is_some_and(|since| now - since >= Self::SETTLE_MS)
-    }
 }
 
 /// Ends a busy flag even when the work panics.
@@ -246,9 +231,7 @@ fn poll(app: &AppHandle) {
     let Core { sup, spawner, .. } = &mut *core;
     sup.on_status(&read, now, spawner);
     core.status = read;
-    if core.fleet.as_ref().is_some_and(|(scope, _)| *scope != state.domain_calls.scope()) {
-        core.fleet = None;
-    }
+    core.fleet.enrolled_in(state.domain_calls.scope());
     let image = redraw(app, &mut core, now);
     let latest = state.doctors.latest();
     let current = latest.as_ref().is_some_and(|d| core.tracker.is_current(d, now));
@@ -257,16 +240,11 @@ fn poll(app: &AppHandle) {
     core.lockdown = image == TrayImage::Blocked && latest.as_ref().is_some_and(|d| d.exit == 14) && current;
     let up = matches!(&core.status, StatusRead::Run(r) if r.exit == 0);
     drop(core);
-    let mut wanted = state.check_when_up.lock().unwrap();
-    let settled = wanted.as_mut().is_some_and(|w| w.due(up, now));
-    if settled {
-        *wanted = None;
-    }
-    drop(wanted);
+    let settled = state.after_join.settled(up, now);
     if due || settled {
         std::thread::spawn({
             let app = app.clone();
-            move || check(&app)
+            move || if settled { check_fresh(&app) } else { check(&app) }
         });
     }
     let fleet_due = state.fleet_polled.lock().unwrap().is_none_or(|at| at.elapsed() >= devices::FLEET_POLL);
@@ -283,9 +261,7 @@ fn poll(app: &AppHandle) {
 fn keep_fleet(app: &AppHandle, scope: u64, read_id: u64, fleet: Option<FleetView>) {
     let state = app.state::<AppState>();
     let mut core = state.core.lock().unwrap();
-    if scope == state.domain_calls.scope() && read_id >= core.fleet_seen {
-        core.fleet_seen = read_id;
-        core.fleet = fleet.map(|fleet| (scope, fleet));
+    if core.fleet.keep(state.domain_calls.scope(), scope, read_id, fleet) {
         redraw(app, &mut core, now_ms());
     }
 }
@@ -295,7 +271,7 @@ fn poll_fleet(app: &AppHandle) {
     let state = app.state::<AppState>();
     let Some((scope, enrollment)) = state.domain_calls.enrolled() else {
         let mut core = state.core.lock().unwrap();
-        if core.fleet.take().is_some() {
+        if core.fleet.lost() {
             redraw(app, &mut core, now_ms());
         }
         return;
@@ -328,7 +304,7 @@ fn redraw(app: &AppHandle, core: &mut Core, now: i64) -> TrayImage {
         now,
         checking: state.doctors.running(),
         open_at_login: core.open_at_login,
-        fleet: core.fleet.as_ref().map(|(_, fleet)| fleet),
+        fleet: core.fleet.shown(),
     };
     let model = model::view(&core.tracker, &inputs);
     let mut snapshot = Snapshot::new(&model, &core.status, doctor.as_ref(), core.sup.child_pid());
@@ -357,8 +333,20 @@ fn check(app: &AppHandle) -> Option<Doctor> {
     if !state.doctors.try_begin(now) {
         return state.doctors.run(&runner, &state.sidecar, now);
     }
+    finish_check(app, now)
+}
+
+/// A check that starts now, also when an older one is still running: that one saw the Mac before.
+fn check_fresh(app: &AppHandle) -> Option<Doctor> {
+    let state = app.state::<AppState>();
+    let now = state.doctors.begin_fresh(now_ms);
+    finish_check(app, now)
+}
+
+fn finish_check(app: &AppHandle, now: i64) -> Option<Doctor> {
+    let state = app.state::<AppState>();
     redraw_now(app);
-    let result = state.doctors.finish(&runner, &state.sidecar, now);
+    let result = state.doctors.finish(&CancellableRunner(state.quitting.clone()), &state.sidecar, now);
     redraw_now(app);
     result
 }
@@ -617,13 +605,10 @@ async fn join_server(window: tauri::WebviewWindow, code: String) -> Result<bool,
             let _release = Release(|| state.joining.store(false, Ordering::SeqCst));
             devices::join(&CancellableRunner(state.quitting.clone()), &state.sidecar, &code)
         };
-        if joined.is_ok() {
-            // The tunnel may have stopped for the old server's key; that no longer counts.
-            *state.check_when_up.lock().unwrap() = Some(CheckWhenUp::default());
-            reconnect(&app);
-        }
-        // Also after a failure: a join cut off by the time limit may still have finished.
-        poll(&app);
+        state.after_join.finish(&joined, || reconnect(&app), || {
+            poll(&app);
+            matches!(state.core.lock().unwrap().status, StatusRead::Run(_))
+        });
         joined
     }).await.map_err(|_| DeviceCode::Unavailable)?
 }
@@ -653,9 +638,8 @@ pub fn run() {
                     spawner: ProcessSpawner { program: program.clone() },
                     lockdown: false,
                     open_at_login: login::read(&login::Autostart(app.handle())),
-                    fleet: None,
+                    fleet: FleetList::default(),
                     status_seen: 0,
-                    fleet_seen: 0,
                 }),
                 gate: PollGate::default(),
                 domain_calls: DomainCalls::default(),
@@ -666,7 +650,7 @@ pub fn run() {
                 fleet_polled: Mutex::new(None),
                 reads: AtomicU64::new(0),
                 joining: AtomicBool::new(false),
-                check_when_up: Mutex::new(None),
+                after_join: AfterJoin::default(),
                 invite: Mutex::new(None),
                 timer_generation: Arc::new(AtomicU64::new(0)),
             });

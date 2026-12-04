@@ -15,7 +15,7 @@ export interface ProxyOptions {
   dial: Dialer;
   interfaces?: () => Interfaces;
   // `host` is present only once it has passed the hostname grammar (criterion 50).
-  log?: (entry: { status: number; host?: string }) => void;
+  log?: (entry: { status: number; host?: string; error?: string }) => void;
   headTimeoutMs?: number;
   connectTimeoutMs?: number;
   idleTimeoutMs?: number;
@@ -240,13 +240,13 @@ function channelHandler(options: ManagedOptions, allows: (host: string) => boole
       if (managed) void managed.stop();
       else stream.destroy();
     }
-    const refuse = (status: number, host?: string) => {
+    const refuse = (status: number, host?: string, error?: string) => {
       if (!managed) release();
       if (gone()) {
         if (managed) void managed.stop();
         return;
       }
-      options.log?.({ status, host });
+      options.log?.({ status, host, ...(error && { error }) });
       if (managed?.stopped) return;
       // A peer that grants no send window never takes the refusal: the channel is closed anyway
       // once the deadline passes, and what the peer still sends is discarded, not kept.
@@ -316,7 +316,7 @@ function channelHandler(options: ManagedOptions, allows: (host: string) => boole
           if (managed) return void managed.stop();
           return release();
         }
-        if (addresses.length === 0) return refuse(502, host);
+        if (addresses.length === 0) return refuse(502, host, "no_address");
         const interfaces = options.interfaces?.();
         if (managed?.stopped) return;
         const address = addresses.find((a) => !isRefusedAddress(a, interfaces));
@@ -329,7 +329,11 @@ function channelHandler(options: ManagedOptions, allows: (host: string) => boole
         // A dial that timed out is still connecting: stop it, or its socket outlives the slot.
         if (managed) managed.cancel();
         else legacyAbort!.abort();
-        if (!managed?.stopped) return refuse(err === TIMEOUT ? 504 : 502, host);
+        if (!managed?.stopped) {
+          if (err === TIMEOUT) return refuse(504, host);
+          const { code, message } = (err ?? {}) as { code?: unknown; message?: unknown };
+          return refuse(502, host, String(code ?? message ?? "unknown"));
+        }
         return;
       }
       if (managed?.stopped) return;
@@ -338,7 +342,7 @@ function channelHandler(options: ManagedOptions, allows: (host: string) => boole
         release();
         return remote.destroy();
       }
-      if (managed && remote.destroyed) return refuse(502, host);
+      if (managed && remote.destroyed) return refuse(502, host, "connection_closed");
       options.log?.({ status: 200, host });
       if (managed?.stopped) return;
 

@@ -19,6 +19,7 @@ import { DOMAIN_COMMANDS, DOMAIN_VERBS, isDeviceVerb, ROLE_VERBS, type DomainVer
 import { createManagedRun } from "../src/domain-runtime";
 import { domainRoleClient } from "../src/domain-wire";
 import { parseManagedDomainSnapshot } from "../src/managed-domains";
+import { leaveServer } from "../src/leave";
 import { modePath, readMode, writeMode } from "../src/mode";
 import { readState } from "../src/state";
 import { main } from "../src/cli";
@@ -421,6 +422,11 @@ describe("linux package", () => {
     now += EVICT_STALE_AFTER_MS;
     expect(young.judge([{ ...a, generation: 2 }, b])).toEqual([]);
     now -= EVICT_STALE_AFTER_MS;
+    // Only its dead session was judged: a working reconnect is welcome. One that is silent too is held out.
+    expect(eviction.heldOut("a")).toBe(false);
+    expect(evict([a, b])).toEqual([]);
+    now += EVICT_AFTER_MS;
+    expect(evict([a, b])).toEqual(["a"]);
     // It reconnects at once and stays held out, so the healthy Mac carries the route.
     now += HOLD_OUT_MS - 1;
     expect([evict([a, b]), eviction.heldOut("a")]).toEqual([[], true]);
@@ -456,6 +462,61 @@ describe("linux package", () => {
     expect(evict([a, b])).toEqual(["a"]);
     now += HOLD_OUT_MS;
     expect(eviction.heldOut("a")).toBe(false);
+  });
+  test("[MM61] after a shared outage a Mac whose dead session was ended may return at once", () => {
+    let now = 0;
+    const eviction = createForwardEviction(() => now);
+    const dead = { slot: "a", held: true, generation: 1, responsive: false, healthy: false };
+    const b = { slot: "b", held: true, generation: 1, responsive: true, healthy: true };
+    for (; now < 60_000; now += 4200) expect(eviction.judge([dead, { ...b, responsive: false, healthy: false }])).toEqual([]);
+    let ended: string[] = [];
+    for (const limit = now + 30_000; !ended.length && now < limit; now += 4200) ended = eviction.judge([dead, b]);
+    expect([ended, eviction.heldOut("a")]).toEqual([["a"], false]);
+    expect(eviction.judge([{ ...dead, generation: 2, responsive: true, healthy: true }, b])).toEqual([]);
+    expect(eviction.heldOut("a")).toBe(false);
+  });
+  test("[MM63] a Mac that is healthy for a moment and then silent again is still held out", () => {
+    let now = 0;
+    const eviction = createForwardEviction(() => now);
+    const a = { slot: "a", held: true, generation: 0, responsive: false, healthy: false };
+    const b = { slot: "b", held: true, generation: 1, responsive: true, healthy: true };
+    let held = 0;
+    for (let cycle = 0; cycle < 10; cycle++) {
+      a.generation++;
+      eviction.judge([{ ...a, responsive: true, healthy: true }, b]);
+      let ended: string[] = [];
+      for (let i = 0; i < 10 && !ended.length; i++) { now += 4200; ended = eviction.judge([a, b]); }
+      expect(ended).toEqual(["a"]);
+      if (eviction.heldOut("a")) { held++; now += HOLD_OUT_MS; }
+    }
+    expect(held).toBeGreaterThanOrEqual(7);
+  });
+  test("[MM64] a Mac already held out for an old list gets no free pass when it falls silent", () => {
+    let now = 0;
+    const eviction = createForwardEviction(() => now);
+    const a = { slot: "a", held: true, generation: 1, responsive: true, healthy: false };
+    const b = { slot: "b", held: true, generation: 1, responsive: true, healthy: true };
+    eviction.judge([a, b]);
+    now += EVICT_STALE_AFTER_MS;
+    expect(eviction.judge([a, b])).toEqual(["a"]);
+    now += HOLD_OUT_MS;
+    eviction.judge([{ ...a, responsive: false }, b]);
+    now += EVICT_AFTER_MS;
+    expect(eviction.judge([{ ...a, responsive: false }, b])).toEqual(["a"]);
+    expect(eviction.heldOut("a")).toBe(true);
+  });
+  test("[MM62] a new session does not inherit the silence of the one before it", () => {
+    let now = 0;
+    const eviction = createForwardEviction(() => now);
+    const a = { slot: "a", held: true, generation: 1, responsive: false, healthy: false };
+    const b = { slot: "b", held: true, generation: 1, responsive: true, healthy: true };
+    eviction.judge([a, b]);
+    now = EVICT_AFTER_MS - 1000;
+    expect(eviction.judge([{ ...a, generation: 2 }, b])).toEqual([]);
+    now += 10_000;
+    expect(eviction.judge([{ ...a, generation: 2 }, b])).toEqual([]);
+    now += EVICT_AFTER_MS - 10_000;
+    expect(eviction.judge([{ ...a, generation: 2 }, b])).toEqual(["a"]);
   });
   test("[MM50] the health check follows Chrome: next port only on a refused connection, in the policy's order", () => {
     const dir = tmp();
@@ -748,7 +809,14 @@ describe("modes", () => {
 });
 
 // A whole server in one process: pinned SSH, one account per role, and the real registry behind it.
-async function fleetServer(options: { old?: boolean } = {}) {
+function liveRun(files: { path: string; statePath: string }, failing: unknown = null) {
+  const { server, remotePort } = JSON.parse(readFileSync(files.path, "utf8"));
+  const now = new Date().toISOString();
+  writeFileSync(files.statePath, JSON.stringify({ version: 1, pid: process.pid, state: "connected", reason: null, since: now, retryAt: null,
+    server: { host: server.host, port: server.port }, remotePort, updatedAt: now, failing }));
+}
+
+async function fleetServer(options: { old?: boolean; down?: boolean } = {}) {
   const portA = await freePort();
   const portB = await freePort();
   const f = registryFixture({ ports: [portA, portB] });
@@ -759,6 +827,7 @@ async function fleetServer(options: { old?: boolean } = {}) {
   writeFileSync(join(f.keysDir, "home-a-rcpt"), `restrict ssh-ed25519 ${blob(proxyA.public)}\n`);
   const conns = new Set<Connection>();
   let drops = 0;
+  let joining: (() => void) | undefined;
   const forwards: [string, number][] = [];
   const server = new Server({ hostKeys: [host.private] }, (conn) => {
     conns.add(conn);
@@ -790,7 +859,8 @@ async function fleetServer(options: { old?: boolean } = {}) {
           channel.on("end", () => {
             const identity = user === "join" ? { role: "joiner", enrollment: ENROLL, epoch: 1 } as const
               : { role: "editor", enrollment: ENROLL, epoch: 1, slot: user.slice(0, 6) } as const;
-            const out = isDeviceVerb(verb) ? f.registry.dispatch(identity, verb, JSON.parse(data), f.fleet) : { ok: false, code: "not_ready" };
+            const out = options.down ? { ok: false, code: "unavailable" } : isDeviceVerb(verb) ? f.registry.dispatch(identity, verb, JSON.parse(data), f.fleet) : { ok: false, code: "not_ready" };
+            if (verb === "join") { joining?.(); joining = undefined; }
             if (verb === "join" && drops-- > 0) return conn.end();
             channel.exit(0);
             channel.end(JSON.stringify(out) + "\n");
@@ -820,7 +890,7 @@ async function fleetServer(options: { old?: boolean } = {}) {
   const first = (argv: string[]) => cli([...argv, "--json", "--config", files.path], io);
   const secondPath = join(tmp(), "nested", "config.json");
   const second = (argv: string[], env = {}) => cli([...argv, "--json", "--config", secondPath], { ...io, env });
-  return { ...f, f, files, first, second, secondPath, hostKey, forwards, loseReplies: (n: number) => { drops = n; },
+  return { ...f, f, files, first, second, secondPath, hostKey, forwards, loseReplies: (n: number) => { drops = n; }, onJoin: (run: () => void) => { joining = run; },
     close: async () => { for (const c of conns) c.end(); await new Promise<void>((r) => server.close(() => r())); } };
 }
 
@@ -928,7 +998,14 @@ describe("pairing and the CLI end to end", () => {
     expect((await leave()).error.code).toBe("running");
     expect(existsSync(join(folder, "joined.json"))).toBe(true);
     rmSync(`${path}.join.lock`);
+    // Nor while a run that has not written its state yet holds the directory.
+    const runLock = join(dirname(path), "run.lock");
+    writeFileSync(runLock, `${process.pid}\n`, { mode: 0o600 });
+    expect((await leave()).error.code).toBe("running");
+    expect(existsSync(join(folder, "joined.json"))).toBe(true);
+    rmSync(runLock);
     expect((await leave()).ok).toBe(true);
+    expect([existsSync(runLock), existsSync(`${path}.join.lock`)]).toEqual([false, false]);
     expect([existsSync(folder), existsSync(`${path}.domains.json`)]).toEqual([false, false]);
   });
   test("[MM53] two joins at once: the second is refused and the first keeps its keys; a cut-short key is remade", async () => {
@@ -971,6 +1048,163 @@ describe("pairing and the CLI end to end", () => {
       record("join.json", id);
       record("joined.json", id);
       expect((await s.second(["join"], { SOCIAL_TUNNEL_JOIN_CODE: code })).json().ok).toBe(true);
+    } finally { await s.close(); }
+  }, 30000);
+  test("[MM70] a join whose last step fails puts back the domain file and the mode it replaced", async () => {
+    const s = await fleetServer();
+    try {
+      const { code } = (await s.first(["devices", "invite", "--name", "B", "--role", "fallback"])).json();
+      mkdirSync(dirname(s.secondPath), { recursive: true, mode: 0o700 });
+      const metadata = `${s.secondPath}.domains.json`;
+      writeFileSync(metadata, "before", { mode: 0o600 });
+      writeMode(s.secondPath, "monitor");
+      // A config made by hand appears while the server answers.
+      s.onJoin(() => writeFileSync(s.secondPath, "by hand", { mode: 0o600 }));
+      const lost = await s.second(["join", "--mode", "active"], { SOCIAL_TUNNEL_JOIN_CODE: code });
+      expect(lost.json().error.code).toBe("already_configured");
+      expect(readFileSync(s.secondPath, "utf8")).toBe("by hand");
+      expect([readFileSync(metadata, "utf8"), readMode(s.secondPath)]).toEqual(["before", "monitor"]);
+      // A mode file others could write meant monitor. Putting it back must not make it trusted.
+      rmSync(s.secondPath);
+      writeFileSync(modePath(s.secondPath), JSON.stringify({ version: 1, mode: "active" }));
+      chmodSync(modePath(s.secondPath), 0o666);
+      s.onJoin(() => writeFileSync(s.secondPath, "by hand", { mode: 0o600 }));
+      await s.second(["join", "--mode", "active"], { SOCIAL_TUNNEL_JOIN_CODE: code });
+      expect(readMode(s.secondPath)).toBe("monitor");
+      // With nothing there before, nothing is left either.
+      for (const path of [metadata, modePath(s.secondPath), s.secondPath]) rmSync(path);
+      s.onJoin(() => writeFileSync(s.secondPath, "by hand", { mode: 0o600 }));
+      await s.second(["join", "--mode", "monitor"], { SOCIAL_TUNNEL_JOIN_CODE: code });
+      expect([existsSync(metadata), existsSync(modePath(s.secondPath))]).toEqual([false, false]);
+      rmSync(s.secondPath);
+      expect((await s.second(["join"], { SOCIAL_TUNNEL_JOIN_CODE: code })).json().joined).toBe(true);
+    } finally { await s.close(); }
+  }, 30000);
+  test("[MM71] a second invite never deletes keys the server may have accepted, and a refused one blocks nothing", async () => {
+    const s = await fleetServer();
+    try {
+      const invite = async () => (await s.first(["devices", "invite", "--name", "B", "--role", "fallback"])).json();
+      const join_ = async (code: string) => (await s.second(["join"], { SOCIAL_TUNNEL_JOIN_CODE: code })).json();
+      const key = () => readFileSync(`${s.secondPath}.domains/tunnel.key`, "utf8");
+      // Refused before the server kept anything: the next invite starts over.
+      const cancelled = await invite();
+      await s.first(["devices", "revoke", cancelled.invite.id]);
+      expect((await join_(cancelled.code)).error.code).toBe("invite_invalid");
+      // Never sent: the server could not be reached.
+      const gone = decodeInviteCode((await invite()).code)!;
+      expect((await join_(encodeInviteCode({ ...gone, port: await freePort() }))).error.code).toBe("unavailable");
+      await s.first(["devices", "revoke", gone.inviteId]);
+      const { code } = await invite();
+      s.loseReplies(1);
+      expect((await join_(code)).error.code).toBe("unavailable");
+      const sent = key();
+      const other = encodeInviteCode({ ...decodeInviteCode(code)!, inviteId: "i-00000000000000ee" });
+      expect((await join_(other)).error.code).toBe("unsafe_directory");
+      expect(key()).toBe(sent);
+      // A refusal after a lost reply proves nothing: the first try may have enrolled these keys.
+      const id = (await s.first(["devices", "list"])).json().devices.find((d: any) => !d.self).id;
+      await s.first(["devices", "revoke", id]);
+      expect((await join_(code)).error.code).toBe("invite_invalid");
+      expect((await join_(other)).error.code).toBe("unsafe_directory");
+      expect(key()).toBe(sent);
+      // The way out is explicit.
+      expect((await s.second(["leave"])).code).toBe(0);
+      expect((await join_((await invite()).code)).joined).toBe(true);
+    } finally { await s.close(); }
+  }, 30000);
+  test("[MM72] run reads its files again once it holds the lock, so a leave in between is seen", async () => {
+    const s = await fleetServer();
+    try {
+      const { code } = (await s.first(["devices", "invite", "--name", "B", "--role", "fallback"])).json();
+      await s.second(["join"], { SOCIAL_TUNNEL_JOIN_CODE: code });
+      const { keyPath } = JSON.parse(readFileSync(s.secondPath, "utf8"));
+      let left: string | undefined;
+      const run = await cli(["run", "--json", "--config", s.secondPath], { readFile: (path) => {
+        const bytes = readFileSync(path);
+        if ((path === keyPath || typeof path === "number") && left === undefined) left = leaveServer(s.secondPath, () => "/nonexistent-home");
+        return bytes;
+      } });
+      expect(left).toBe("left");
+      expect([run.code, run.json().error.code]).toEqual([2, "config_invalid"]);
+      expect(existsSync(join(dirname(s.secondPath), "run.lock"))).toBe(false);
+    } finally { await s.close(); }
+  }, 30000);
+  test("[MM73] a run started during a leave says so, and keeps the code the app waits on", async () => {
+    const files = writeConfig();
+    const lock = join(files.dir, "run.lock");
+    writeFileSync(lock, `${process.pid}\n`, { mode: 0o600 });
+    const run = async () => (await cli(["run", "--json", "--config", files.path])).json().error;
+    expect((await run()).message).toContain("social-tunnel run (pid");
+    writeFileSync(`${files.path}.join.lock`, `${process.pid}\n`, { mode: 0o600 });
+    const during = await run();
+    expect(during.code).toBe("already_running");
+    expect(during.message).toBe("A leave is running on this Mac. Wait for it to finish.");
+    // A join by some other process does not turn a live run into a leave.
+    writeFileSync(`${files.path}.join.lock`, `${process.ppid}\n`, { mode: 0o600 });
+    expect((await run()).message).toContain("social-tunnel run (pid");
+  });
+  test("[MM65] doctor skips the Mac list when a single Mac's tunnel is off, and reports it when it is on", async () => {
+    const s = await fleetServer({ down: true });
+    try {
+      const authority = async () => (await s.first(["doctor"])).json().hops.find((h: any) => h.hop === "authority");
+      expect(await authority()).toMatchObject({ skipped: true, detail: "not checked: this Mac's tunnel is not running" });
+      liveRun(s.files);
+      expect(await authority()).toMatchObject({ ok: false, skipped: false });
+    } finally { await s.close(); }
+  });
+  test("[MM66] doctor blames a stuck run for a site that only the run's live list has", async () => {
+    const s = await fleetServer();
+    try {
+      const loaded = loadConfig(s.files.path, readFileSync, () => s.files.dir);
+      if (!loaded.ok) throw new Error(loaded.message);
+      const { readDomainEnrollment, writeDomainLocal } = await import("../src/domain-enrollment");
+      const enrollment = readDomainEnrollment(s.files.path, loaded.config)!;
+      liveRun(s.files, { since: new Date().toISOString(), host: "wipo.int", error: "ECONNREFUSED" });
+      const egress = async () => (await s.first(["doctor"])).json().hops.find((h: any) => h.hop === "egress");
+      expect(await egress()).toMatchObject({ ok: true });
+      writeDomainLocal(enrollment, "state", { version: 1, binding: enrollment.binding, enrollment: enrollment.enrollment, epoch: enrollment.epoch,
+        generation: enrollment.proxyGeneration, pid: process.pid, at: Date.now(), expiresAt: Date.now() + 5000, active: { revision: 5, domains: ["wipo.int"] } });
+      expect(await egress()).toMatchObject({ ok: false, skipped: false });
+    } finally { await s.close(); }
+  });
+  // The app's Rust tests read this file, so they parse what the CLI really prints.
+  // After a deliberate change: ST_UPDATE_REPLIES=1 bun test tests/devices.test.ts -t MM68
+  test("[MM68] the replies the app's tests use are the ones the CLI prints", async () => {
+    const s = await fleetServer();
+    try {
+      const seen: Record<string, { exit: number; body: any }> = {};
+      const names = new Map<string, string>();
+      const [portA, portB] = [...s.f.fleet.ports];
+      const stable = (text: string) => names.get(text) ?? text;
+      const keep = (name: string, r: { code: number; json: () => any }) => {
+        const body = r.json();
+        if (body.code) Object.assign(body, { code: "stj1.ab-_", joinCommand: body.joinCommand.replace(body.code, "stj1.ab-_") });
+        if (body.configPath) body.configPath = "/c";
+        delete body.doctor;
+        delete body.server;
+        seen[name] = { exit: r.code, body: JSON.parse(JSON.stringify(body, (key, v) => key === "expiresAt" ? "2027-01-01T00:00:00.000Z"
+          : typeof v === "string" && /^[di]-[0-9a-f]{16}$/.test(v) ? stable(v) : typeof v === "number" && v === portA ? 8888 : typeof v === "number" && v === portB ? 8889 : v)) };
+        return r.json();
+      };
+      const self = (await s.first(["devices", "list"])).json().devices[0].id;
+      names.set(self, "d-00000000000000aa");
+      const made = (await s.first(["devices", "invite", "--name", "MacBook", "--role", "fallback"]));
+      names.set(made.json().invite.id, "i-00000000000000aa");
+      keep("invite", made);
+      keep("list-invited", await s.first(["devices", "list"]));
+      const joined = await s.second(["join"], { SOCIAL_TUNNEL_JOIN_CODE: made.json().code });
+      const other = joined.json().device.id;
+      names.set(other, "d-00000000000000bb");
+      keep("join", joined);
+      keep("list", await s.first(["devices", "list"]));
+      keep("promote", await s.first(["devices", "promote", other]));
+      keep("revoke", await s.first(["devices", "revoke", other]));
+      keep("revoke-unknown", await s.first(["devices", "revoke", "d-00000000000000ff"]));
+      keep("mode", await s.first(["mode", "--set", "monitor"]));
+      keep("join-used", await cli(["join", "--code", made.json().code, "--json", "--config", join(tmp(), "config.json")]));
+      const file = join(import.meta.dir, "../app/src-tauri/tests/fixtures/cli-replies.json");
+      if (process.env.ST_UPDATE_REPLIES) writeFileSync(file, JSON.stringify(seen, null, 2) + "\n");
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(seen);
     } finally { await s.close(); }
   }, 30000);
   test("[MM54] a server from before device commands reads as a single-Mac server, not as broken", async () => {

@@ -6,6 +6,7 @@ import { loadConfig, loadKey, type Config, type KeyFs } from "./config";
 import { queryFleet } from "./device-cli";
 import type { FleetView } from "./device-protocol";
 import { readDomainEnrollment, readDomainRole, type ManagedEnrollment } from "./domain-enrollment";
+import { readActiveHome } from "./domain-runtime";
 import { domainRoleClient } from "./domain-wire";
 import { readMode } from "./mode";
 import { DEFAULTS, EXIT } from "./defaults";
@@ -321,15 +322,31 @@ export async function runDoctor(
           "Check this computer's internet connection and DNS.",
           EXIT.down,
         );
-        const giveUp = new AbortController();
-        try {
-          const addresses = await withTimeout(deps.resolve(host), timeoutMs);
-          const address = addresses.find((a) => !isRefusedAddress(a));
-          if (address === undefined) return failed;
-          (await withTimeout(deps.dial(address, 443, giveUp.signal), timeoutMs, (late) => late.destroy())).destroy();
-        } catch {
-          giveUp.abort();
-          return failed;
+        const reaches = async (name: string) => {
+          const giveUp = new AbortController();
+          try {
+            const addresses = await withTimeout(deps.resolve(name), timeoutMs);
+            const address = addresses.find((a) => !isRefusedAddress(a));
+            if (address === undefined) return false;
+            (await withTimeout(deps.dial(address, 443, giveUp.signal), timeoutMs, (late) => late.destroy())).destroy();
+            return true;
+          } catch {
+            giveUp.abort();
+            return false;
+          }
+        };
+        if (!(await reaches(host))) return failed;
+        // This process can be fine while the running one is stuck. A site that is down for both proves nothing.
+        const run = evaluateStatus(readState(statePath(configPath)), pidAlive, Date.now(), DEFAULTS.staleMs, config);
+        // A managed run serves the server's list, which may be newer than the config's.
+        const served = [...config.domains, ...(enrollment && readActiveHome(enrollment, run.pid)?.domains || [])];
+        const tried = run.pid === null || !run.failing ? [] : (run.failing.sites ?? [run.failing]).map(({ host, error }) => ({ host: normalizeHost(host), error }))
+          .filter((site): site is { host: string; error: string } => !!site.host && isAllowed(site.host, served));
+        const works = await Promise.all(tried.map((site) => reaches(site.host)));
+        const stuck = tried.filter((_, i) => works[i]).at(-1);
+        if (run.failing && stuck) {
+          return fail(`the running tunnel (pid ${run.pid}) cannot reach ${stuck.host}, but this check can; its requests fail since ${run.failing.since}, the last there with ${stuck.error}`,
+            "Note the error above, then restart social-tunnel.", EXIT.down);
         }
         return pass(`${host}:443 is reachable from this computer`);
       },

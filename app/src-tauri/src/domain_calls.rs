@@ -185,6 +185,27 @@ mod tests {
     }
 
     #[test]
+    fn mm69_a_lost_enrollment_ends_the_mac_list_even_when_the_config_is_unchanged() {
+        let dir = Fixture::new("lost");
+        let path = dir.0.join("config.json");
+        fs::write(&path, r#"{"revision":7}"#).unwrap();
+        let config = || Some(ConfigStamp::read(path.to_str().unwrap()).unwrap());
+        let token = EnrollmentToken::parse(&"a".repeat(64));
+        let calls = DomainCalls::default();
+        calls.observe(config(), token);
+        let scope = calls.scope();
+        assert!(calls.enrolled().is_some_and(|(at, _)| at == scope));
+        // The scope does not move, so only this answer tells the tray to drop the list it shows.
+        calls.observe(config(), None);
+        assert_eq!(calls.scope(), scope);
+        assert!(calls.enrolled().is_none());
+        calls.observe(config(), token);
+        assert!(calls.enrolled().is_some());
+        calls.observe(None, token);
+        assert!(calls.enrolled().is_none());
+    }
+
+    #[test]
     fn domains_c12_native_scope_advances_before_settings_receives_equal_revision() {
         use crate::domains::{edit_request, retry_request};
         use serde_json::json;

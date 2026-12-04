@@ -15,7 +15,7 @@ import { dialManagedAddress, resolveManagedHost } from "./domain-network";
 import { createManagedRun, readActiveHome, SETUP_REQUIRED, UNKNOWN_DOMAINS } from "./domain-runtime";
 import { domainDigest, domainRoleClient } from "./domain-wire";
 import { joinServer } from "./join";
-import { leaveServer } from "./leave";
+import { leaveServer, leaving } from "./leave";
 import { createLogger, sanitize } from "./log";
 import { readMode, writeMode } from "./mode";
 import { startPresence } from "./presence";
@@ -220,6 +220,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
       const s = readState(statePath(configPath));
       if (s && isLiveRun(s, pidAlive, Date.now(), io.staleMs)) return fail(EXIT.usage, "running", "Quit the app or stop run first.", undefined, configPath);
       const result = leaveServer(configPath, io.homedir);
+      if (result === "running") return fail(EXIT.usage, "running", "Quit the app or stop run first.", undefined, configPath);
       if (result === "joining") return fail(EXIT.usage, "running", "A join is running on this Mac. Wait for it to finish.", undefined, configPath);
       if (result === "not_joined") return fail(EXIT.usage, "not_joined", "This Mac was not set up with join.", undefined, configPath);
       if (result === "unsafe_directory") return fail(EXIT.usage, "unsafe_directory", "The enrollment directory holds files join did not make.", undefined, configPath);
@@ -356,6 +357,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
         io.stdout(
           `state: ${view.state}${view.reason ? ` (${sanitize(view.reason)})` : ""}\n` +
             (view.since ? `since: ${sanitize(view.since)}\n` : "") +
+            (view.failing ? `latest requests fail since: ${view.failing.since} (${view.failing.host}: ${view.failing.error})\n` : "") +
             (view.retryAt ? `retry at: ${sanitize(view.retryAt)}\n` : "") +
             `server: ${server.host}:${server.port}\n` +
             `remote port: ${config.remotePort}\n` +
@@ -376,11 +378,22 @@ export async function main(argv: string[], io: Io): Promise<number> {
         `social-tunnel run (pid ${prior.pid}) already owns ${statePath(configPath)}; one run per config directory`,
       );
     }
-    const key = loadKey(config.keyPath, io, io.platform);
-    if (!key.ok) return fail(EXIT.usage, key.code, key.message);
-    if (enrollment === null || (enrollment && managedKeyFingerprint(key.key) !== enrollment.tunnelKey)) {
-      return fail(EXIT.usage, "not_ready", "managed enrollment does not match this tunnel");
-    }
+    // Everything the run uses from disk, or the exit code of the refusal it printed.
+    const readRunFiles = () => {
+      const loaded = loadConfig(configPath, io.readFile, io.homedir);
+      if (!loaded.ok) return fail(EXIT.usage, "config_invalid", loaded.message, loaded.field, configPath);
+      const enrollment = readDomainEnrollment(configPath, loaded.config);
+      const key = loadKey(loaded.config.keyPath, io, io.platform);
+      if (!key.ok) return fail(EXIT.usage, key.code, key.message);
+      if (enrollment === null || (enrollment && managedKeyFingerprint(key.key) !== enrollment.tunnelKey)) {
+        return fail(EXIT.usage, "not_ready", "managed enrollment does not match this tunnel");
+      }
+      return { config: loaded.config, enrollment, key };
+    };
+    // A broken setup is refused before anything is written beside it.
+    const before = readRunFiles();
+    if (typeof before === "number") return before;
+    before.key.key.fill(0);
 
     // The state.json check above cannot see a run that started a moment ago and has not written yet.
     const lock = lockPath(configPath);
@@ -390,16 +403,22 @@ export async function main(argv: string[], io: Io): Promise<number> {
     // A lock is published only once its pid is written, so pid 0 (empty or corrupt) names no run.
     const holder = claimRun(lock, (pid, ageMs) => pid > 0 && pidAlive(pid) && ageMs <= staleMs);
     if (holder !== null) {
+      // The app waits and retries on this code, which is right for both.
       return fail(
         EXIT.usage,
         "already_running",
-        `social-tunnel run (pid ${holder}) already owns ${lock}; one run per config directory`,
+        leaving(configPath, holder) ? "A leave is running on this Mac. Wait for it to finish."
+          : `social-tunnel run (pid ${holder}) already owns ${lock}; one run per config directory`,
       );
     }
     let roleKey: Buffer | undefined;
     let editorKey: Buffer | undefined;
     let presence: ReturnType<typeof startPresence> | undefined;
     try {
+      // Again, now that nothing else may remove them: a leave or a new join may have come in between.
+      const files = readRunFiles();
+      if (typeof files === "number") return files;
+      const { config, enrollment, key } = files;
       const log = createLogger(io.stderr, args.json);
       const target = enrollment ? readDomainRole(enrollment, config, "proxy") : null;
       if (enrollment && !target) return fail(EXIT.usage, "not_ready", "managed proxy credential is unavailable");
@@ -437,7 +456,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
         if (enrollment && managedClient) {
           try {
             managedRun = createManagedRun({ enrollment, client: managedClient,
-              resolve: io.managedResolve ?? resolveManagedHost, dial: io.managedDial ?? dialManagedAddress, pollMs: io.managedPollMs });
+              resolve: io.managedResolve ?? resolveManagedHost, dial: io.managedDial ?? dialManagedAddress, pollMs: io.managedPollMs, log });
           } catch { return fail(EXIT.usage, "not_ready", "managed runtime cannot safely resume its journal"); }
         }
         let switched = false;
@@ -454,6 +473,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
           log,
           heartbeatMs: io.heartbeatMs,
           onState: managedRun && (({ state }) => managedRun.onState(state)),
+          failing: managedRun && (() => managedRun.failing()),
           onHeartbeat: () => refreshRun(lock),
         });
         const watch = setInterval(() => {

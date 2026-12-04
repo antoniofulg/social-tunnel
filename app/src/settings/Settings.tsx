@@ -19,13 +19,25 @@ function viewFromHash(): View | null {
   return isView(name) ? name : null;
 }
 
+/** The check after a join runs about 15 s after the tunnel is up; a much later one is about something else. */
+const JOIN_RESULT_MS = 10 * 60_000;
+
+/** The latest check after the join decides; until there is one, the join's own checks do. */
+function joinResultText(joined: { checked: boolean | null; at: number } | null, snapshot: Snapshot | null): string {
+  if (!joined) return "";
+  const later = snapshot?.doctor && snapshot.doctor.startedAt >= joined.at ? snapshot.doctor.exit === 0 : null;
+  const passed = joined.checked === null ? (snapshot?.status ? later : null) : (later ?? joined.checked);
+  return passed === null ? "" : passed ? "Joined. Every check passed." : "Joined, but a check failed. See the Status tab.";
+}
+
 const allWords = (word: Word): Word[] => STOP_NAMES.map(() => word);
 
 export function Settings({ initialView = null }: { initialView?: View | null }) {
   const [requested, setRequested] = useState<View | null>(() => initialView ?? viewFromHash());
   const [pending, setPending] = useState(false);
   // Joining ends the Set Up view before its result arrives, so the result is kept here.
-  const [joined, setJoined] = useState<boolean | null>(null);
+  // `checked` is null for a join that timed out: whether it worked is not known yet.
+  const [joined, setJoined] = useState<{ checked: boolean | null; at: number } | null>(null);
 
   // Kept above the tabs: a new invite code cannot be shown twice, so no tab change may drop it.
   const [adding, setAdding] = useState<number | null>(null);
@@ -37,9 +49,18 @@ export function Settings({ initialView = null }: { initialView?: View | null }) 
     wasAdding.current = adding !== null;
   }, [adding]);
 
+  const wasSetUp = useRef(false);
   // A readable status ends the Set Up view (AC 69).
   const onSnapshot = useCallback(
-    (next: Snapshot) => setRequested((view) => (view === "setup" && next.status ? "status" : view)),
+    (next: Snapshot) => {
+      setRequested((view) => (view === "setup" && next.status ? "status" : view));
+      // The setup the result was about is gone (a leave), or the check is too late to be about the join.
+      const left = wasSetUp.current && next.trayState === "notSetUp";
+      setJoined((old) => old && (left || (next.doctor?.startedAt ?? 0) > old.at + JOIN_RESULT_MS) ? null : old);
+      // A status that could not be read says nothing.
+      if (next.status) wasSetUp.current = true;
+      else if (next.trayState === "notSetUp") wasSetUp.current = false;
+    },
     [],
   );
   const snapshot = useSnapshot(onSnapshot, setRequested);
@@ -55,6 +76,8 @@ export function Settings({ initialView = null }: { initialView?: View | null }) 
       .finally(() => setPending(false));
   }
 
+  const joinResult = joinResultText(joined, snapshot);
+
   const surface = snapshot?.reduceTransparency ? "solid" : "glass";
 
   const words = snapshot === null || busy ? allWords("Checking…") : stopWords(snapshot.doctor, snapshot.statusUnreadable);
@@ -64,15 +87,11 @@ export function Settings({ initialView = null }: { initialView?: View | null }) 
 
   return (
     <div className={setup ? "surface h-screen overflow-y-auto overscroll-none px-[22px] py-4" : "surface flex h-screen flex-col"} data-surface={surface}>
-      {setup ? <SetUp snapshot={snapshot} busy={busy} onCheck={onCheck} onJoined={setJoined} /> : (
+      {setup ? <SetUp snapshot={snapshot} busy={busy} onCheck={onCheck} joinResult={joinResult} onJoinStart={() => setJoined(null)} onJoined={(checked) => setJoined({ checked, at: Date.now() })} /> : (
         <>
           <header className="border-b-[.5px] border-hairline px-[22px] pt-3 pb-3">
             <RouteStrip words={words} />
-            {joined !== null && (
-              <p role="status" className="m-0 mt-2.5 text-center text-xs font-medium">
-                {joined ? "Joined. Every check passed." : "Joined, but a check failed. See the Status tab."}
-              </p>
-            )}
+            {joinResult && <p role="status" className="m-0 mt-2.5 text-center text-xs font-medium">{joinResult}</p>}
             <p className="m-0 mt-2.5 h-4 text-center text-xs text-text-2">{allOk && "All checks OK."}</p>
           </header>
           <div className="flex justify-center px-[22px] py-3">

@@ -206,6 +206,18 @@ test("[C35] a forwarded connection for another port or bind address is rejected 
   await until(() => t.handled.length === 1);
 });
 
+test("[C36] a failing run is written to state.json on the heartbeat and cleared again", async () => {
+  const env = await setup();
+  let failing: { since: string; host: string; error: string } | null = { since: new Date().toISOString(), host: "instagram.com", error: "ECONNREFUSED" };
+  const t = await tunnelTo(env, { heartbeatMs: 20, failing: () => failing });
+  await until(() => t.names().includes("connected"));
+  await until(() => readJson(env.statePath).failing?.error === "ECONNREFUSED");
+  const shown = await cli(["status", "--config", env.path], {});
+  expect(shown.stdout).toContain("instagram.com: ECONNREFUSED");
+  failing = null;
+  await until(() => readJson(env.statePath).failing === null);
+});
+
 test("[C36] updatedAt is rewritten every heartbeat while connected and while retrying a blocked port", async () => {
   const heartbeatMs = 40;
   for (const [server, state] of [
