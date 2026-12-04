@@ -1090,6 +1090,10 @@ describe("pairing and the CLI end to end", () => {
       const cancelled = await invite();
       await s.first(["devices", "revoke", cancelled.invite.id]);
       expect((await join_(cancelled.code)).error.code).toBe("invite_invalid");
+      // Never sent: the server could not be reached.
+      const gone = decodeInviteCode((await invite()).code)!;
+      expect((await join_(encodeInviteCode({ ...gone, port: await freePort() }))).error.code).toBe("unavailable");
+      await s.first(["devices", "revoke", gone.inviteId]);
       const { code } = await invite();
       s.loseReplies(1);
       expect((await join_(code)).error.code).toBe("unavailable");

@@ -234,6 +234,30 @@ describe("joining and monitor mode", () => {
     ipc.emit("snapshot", managed({ doctor: late(false) }));
     expect(screen.getByText("Joined. Every check passed.")).toBeTruthy();
   });
+  it("[MM82] a join result ends with the setup it was about, with a new join, and with time", async () => {
+    let answer: () => unknown = () => true;
+    const ipc = await open(notSetUp(), { join_server: () => answer() }, "setup");
+    const submit = async () => {
+      fireEvent.change(screen.getByLabelText(/Paste the invite code/), { target: { value: "stj1.x" } });
+      await click("Join");
+    };
+    await submit();
+    answer = () => Promise.reject({ code: "invite_invalid" });
+    await submit();
+    expect(screen.queryByText(/^Joined/)).toBeNull();
+    answer = () => true;
+    await submit();
+    ipc.emit("snapshot", managed({ doctor: null }));
+    expect(screen.getByText("Joined. Every check passed.")).toBeTruthy();
+    // Days later a failed check is not about the join.
+    ipc.emit("snapshot", managed({ doctor: { ...doctor({ failAt: "egress", exit: 10 }), startedAt: Date.now() + 86_400_000 } }));
+    expect(screen.queryByText(/^Joined/)).toBeNull();
+    // A leave.
+    ipc.emit("snapshot", managed({ doctor: null }));
+    ipc.emit("snapshot", notSetUp());
+    ipc.emit("settings-view", "setup");
+    expect(screen.queryByText(/^Joined/)).toBeNull();
+  });
   it("[MM78] a join that timed out shows its result only once the Mac turns out to be set up and was checked", async () => {
     const ipc = await open(notSetUp(), { join_server: () => Promise.reject({ code: "timed_out" }) }, "setup");
     fireEvent.change(screen.getByLabelText(/Paste the invite code/), { target: { value: "stj1.x" } });

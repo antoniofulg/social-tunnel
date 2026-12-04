@@ -223,7 +223,7 @@ export function createManagedRun(options: ManagedRunOptions) {
   let failedAt = 0;
   let failingSince = "";
   // The sites of the current run of failures, the latest last.
-  const failingSites = new Map<string, string>();
+  const failingSites = new Map<string, { error: string; at: number }>();
   let retriedAt = 0;
   let retry: { stop: AbortController; done: Promise<void> } | undefined;
   const now = options.now ?? (() => performance.now());
@@ -257,7 +257,7 @@ export function createManagedRun(options: ManagedRunOptions) {
           retriedAt = failedAt;
         }
         failingSites.delete(host ?? "");
-        failingSites.set(host ?? "", sanitize(entry.error ?? (status === 504 ? "timeout" : "unknown")).slice(0, 100));
+        failingSites.set(host ?? "", { error: sanitize(entry.error ?? (status === 504 ? "timeout" : "unknown")).slice(0, 100), at: failedAt });
         if (failingSites.size > MAX_FAILING_SITES) failingSites.delete(failingSites.keys().next().value!);
         options.log?.("proxy request", entry);
       }
@@ -330,7 +330,10 @@ export function createManagedRun(options: ManagedRunOptions) {
     try {
       recordLive(null);
       recordJournal(active, next);
+      // Like every request to a removed site, the run's own try there ends before the change counts.
+      retry?.stop.abort();
       const ack = await proxy.activate(active.revision, next);
+      await retry?.done;
       if (!ack.ok) throw new Error("activation conflict");
       active = ack.snapshot;
       unsaved = true;
@@ -355,7 +358,7 @@ export function createManagedRun(options: ManagedRunOptions) {
   }
 
   function failing() {
-    const sites = [...failingSites].map(([host, error]) => ({ host, error }));
+    const sites = [...failingSites].map(([host, { error }]) => ({ host, error }));
     const last = sites.at(-1);
     return last && failures >= FAILING_AFTER && now() - failedAt < FAILING_FOR_MS ? { since: failingSince, ...last, sites } : null;
   }
@@ -363,13 +366,15 @@ export function createManagedRun(options: ManagedRunOptions) {
   // A site can come back while nobody asks for it. This run then finds out by itself, so it is not
   // blamed for a failure that is over. A try that fails changes nothing.
   async function reaches(host: string, signal: AbortSignal): Promise<boolean> {
-    const open = () => !signal.aborted && active.allows(host);
+    const open = () => !signal.aborted && !settling && active.allows(host);
     if (!open()) return false;
     const address = (await options.resolve(host, signal)).find((a) => !isRefusedAddress(a));
     if (address === undefined || !open()) return false;
     const socket = await options.dial(address, 443, signal);
+    const closed = socket.closed ? undefined : new Promise<void>((resolve) => socket.once("close", () => resolve()));
     socket.on("error", () => {});
     socket.destroy();
+    await closed;
     return open();
   }
 
@@ -379,10 +384,11 @@ export function createManagedRun(options: ManagedRunOptions) {
     retriedAt = now();
     const stop = new AbortController();
     const timer = setTimeout(() => stop.abort(), RETRY_TIMEOUT_MS);
-    const done = Promise.all(found.sites.map(async ({ host, error }) => {
+    const startedAt = retriedAt;
+    const done = Promise.all(found.sites.map(async ({ host }) => {
       const reached = await reaches(host, stop.signal).catch(() => false);
-      // Unless a request failed there again meanwhile, or the failures it belongs to are over.
-      if (reached && failingSince === found.since && failingSites.get(host) === error && failedAt < retriedAt) failingSites.delete(host);
+      // Unless a request failed there again meanwhile.
+      if (reached && (failingSites.get(host)?.at ?? startedAt) < startedAt) failingSites.delete(host);
     })).then(() => {
       clearTimeout(timer);
       retry = undefined;

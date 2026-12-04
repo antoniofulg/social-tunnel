@@ -22,7 +22,7 @@ const refuse = (code: "already_configured" | "unsafe_directory" | "not_ready" | 
 
 const ROLES = ["tunnel", "editor", "proxy"] as const;
 // Answers that mean the server looked at the request and recorded nothing.
-const REFUSED = new Set(["invite_invalid", "unauthorized", "host_key_mismatch", "invalid_request"]);
+const REFUSED = new Set(["invite_invalid", "unauthorized", "host_key_mismatch", "invalid_request", "unsupported"]);
 const exists = (path: string) => !!lstatSync(path, { throwIfNoEntry: false });
 
 function create(path: string, data: string | Buffer) {
@@ -143,9 +143,9 @@ export async function joinServer(text: string, configPath: string, options: {
     const client = domainRoleClient("joiner", { host: code.host, port: code.port, user: code.user, hostKey: code.hostKey, key: invite.key },
       options.timeoutMs);
     const bodies = { tunnel: publicBody(keys.tunnel), editor: publicBody(keys.editor), proxy: publicBody(keys.proxy) };
-    // Before the keys leave this Mac: from here the server may hold them even if no reply comes.
-    marker(true);
-    const reply = await client.device("join", { inviteId: code.inviteId, proof: invite.proof, keys: bodies });
+    // The marker comes just before the keys leave: from there the server may hold them even if no reply
+    // comes, while a server that was never reached blocks nothing.
+    const reply = await client.device("join", { inviteId: code.inviteId, proof: invite.proof, keys: bodies }, () => marker(true));
     if (!reply.ok) {
       // A plain refusal of the first try means the server kept nothing. After a lost reply it proves nothing.
       if (!sentBefore && REFUSED.has(reply.code)) marker(false);
@@ -167,7 +167,7 @@ export async function joinServer(text: string, configPath: string, options: {
     const role = (name: "editor" | "proxy") => ({ user: grant.users[name], fingerprint: managedKeyFingerprint(keys[name]) });
     // Both come before the config, so a config never works without them. If the config cannot be
     // written they go back to what they were.
-    const undos = [restoreFile(metadata), ...(options.mode ? [restoreMode(configPath)] : [])];
+    const undos = [...(options.mode ? [restoreMode(configPath)] : []), restoreFile(metadata)];
     // The config is the commit point. link() refuses to replace a config that appeared meanwhile.
     const temp = `${configPath}.${randomBytes(8).toString("hex")}`;
     let committed = false;
@@ -184,7 +184,8 @@ export async function joinServer(text: string, configPath: string, options: {
       committed = true;
     } finally {
       rmSync(temp, { force: true });
-      if (!committed) for (const undo of undos) undo();
+      // Each on its own, the mode first: a Mac must not be left active because a domain file could not be written.
+      if (!committed) for (const undo of undos) try { undo(); } catch {}
     }
     syncDirectory(dirname(configPath));
     rmSync(join(directory, "join.json"), { force: true });

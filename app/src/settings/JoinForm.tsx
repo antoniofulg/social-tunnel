@@ -4,7 +4,7 @@ import { Button } from "./Button";
 import { deviceErrorText } from "./device-errors";
 
 /** Joins a server another Mac already uses. The keys are made by the CLI, on this Mac. */
-export function JoinForm({ result, onJoined }: { result: string; onJoined: (checked: boolean | null) => void }) {
+export function JoinForm({ result, onJoined, onStart }: { result: string; onJoined: (checked: boolean | null) => void; onStart: () => void }) {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -15,6 +15,7 @@ export function JoinForm({ result, onJoined }: { result: string; onJoined: (chec
     const text = code.replace(/\s+/g, "");
     if (busy || !text) return;
     setBusy(true);
+    onStart();
     setError(null);
     joinServer(text)
       .then((checked) => { setCode(""); onJoined(checked); }, (reason) => {

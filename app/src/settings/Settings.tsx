@@ -19,6 +19,9 @@ function viewFromHash(): View | null {
   return isView(name) ? name : null;
 }
 
+/** The check after a join runs about 15 s after the tunnel is up; a much later one is about something else. */
+const JOIN_RESULT_MS = 10 * 60_000;
+
 /** The latest check after the join decides; until there is one, the join's own checks do. */
 function joinResultText(joined: { checked: boolean | null; at: number } | null, snapshot: Snapshot | null): string {
   if (!joined) return "";
@@ -46,9 +49,15 @@ export function Settings({ initialView = null }: { initialView?: View | null }) 
     wasAdding.current = adding !== null;
   }, [adding]);
 
+  const wasSetUp = useRef(false);
   // A readable status ends the Set Up view (AC 69).
   const onSnapshot = useCallback(
-    (next: Snapshot) => setRequested((view) => (view === "setup" && next.status ? "status" : view)),
+    (next: Snapshot) => {
+      setRequested((view) => (view === "setup" && next.status ? "status" : view));
+      // The setup the result was about is gone (a leave), or the check is too late to be about the join.
+      setJoined((old) => old && ((wasSetUp.current && next.trayState === "notSetUp") || (next.doctor?.startedAt ?? 0) > old.at + JOIN_RESULT_MS) ? null : old);
+      wasSetUp.current = next.status !== null;
+    },
     [],
   );
   const snapshot = useSnapshot(onSnapshot, setRequested);
@@ -75,7 +84,7 @@ export function Settings({ initialView = null }: { initialView?: View | null }) 
 
   return (
     <div className={setup ? "surface h-screen overflow-y-auto overscroll-none px-[22px] py-4" : "surface flex h-screen flex-col"} data-surface={surface}>
-      {setup ? <SetUp snapshot={snapshot} busy={busy} onCheck={onCheck} joinResult={joinResult} onJoined={(checked) => setJoined({ checked, at: Date.now() })} /> : (
+      {setup ? <SetUp snapshot={snapshot} busy={busy} onCheck={onCheck} joinResult={joinResult} onJoinStart={() => setJoined(null)} onJoined={(checked) => setJoined({ checked, at: Date.now() })} /> : (
         <>
           <header className="border-b-[.5px] border-hairline px-[22px] pt-3 pb-3">
             <RouteStrip words={words} />
