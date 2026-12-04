@@ -44,7 +44,7 @@ Run these on any enrolled Mac, with `--json`.
 
 - See them: `social-tunnel devices list --json`. `activeDevice` is the id of the Mac that routes now; `null` means none does and the chosen sites fail. `devices[].state` is `active`, `standby`, `monitor` or `offline`.
 - `status --json` adds `thisDevice`, `peers`, `activeRoute` and `vps`. State `monitor` exits `0`: that Mac is meant to carry nothing.
-- Add one: `devices invite --name <name> --role fallback --json` returns a `code` that works once. On the new Mac run `social-tunnel join --json` with the code in `$SOCIAL_TUNNEL_JOIN_CODE`. Done when it returns `ok: true`. Treat the code as a secret: never log it or save it to a file.
+- Add one: `devices invite --name <name> --role fallback --json` returns a `code` that works once. On the new Mac run `social-tunnel join --json` with the code in `$SOCIAL_TUNNEL_JOIN_CODE`. Done when it returns `ok: true`. Treat the code as a secret: never log it or save it to a file. Without `--mode` the new Mac joins as active; use `--mode monitor` unless it is at home. To hand the whole job to an agent on the new Mac, use the one-message command in the README, under "Add a Mac from one agent to another".
 - Reorder: `devices promote <device-id> --json`. Remove a Mac or cancel an invite: `devices revoke <id> --json`. Let a revoked Mac rejoin: `leave --json` on it, then `join`. Set this Mac: `mode --set active|monitor --json`.
 - Ask the user before `invite`, `promote`, `revoke`, `join`, `leave` or `mode --set`, naming the Mac. Use `active` only on a Mac that is at home.
 
