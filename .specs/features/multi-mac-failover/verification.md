@@ -48,6 +48,8 @@ A second Mac joined by invite in monitor mode, then switched to active. Both Mac
 
 **Bug found and fixed in v0.3.1.** When macOS ended the app without its Quit menu (`osascript` quit, Activity Monitor, logout), the app left its tunnel running as an orphan. That tunnel kept carrying traffic, so the first failover attempt on the second Mac failed, and a later app took the orphan for an outside run it must not stop. A Mac whose app starts at login hid the bug, because launchd ends what the app leaves. Reproduced on the first Mac by opening the app from Finder. The app now stops its tunnel on exit.
 
+Fix checked on 4 Dec with the built v0.3.1 app: opened outside launchd, its run's parent was the app; 10 s after an `osascript` quit no run was left. Before the fix the same steps left the run with parent 1. The menu's Quit was not tested after the fix: the tray menu cannot be opened without a click.
+
 Two attempts are not counted: in one the check read every port but the first as direct; in the other the second Mac's tunnel was the orphan above.
 
 ## Fixed in v0.3.1
@@ -56,20 +58,22 @@ Two attempts are not counted: in one the check read every port but the first as 
 | --- | --- | --- |
 | macOS refused the replaced app (Launch Constraint Violation) | launchd kept the old app's identity | `install-local.sh` registers a loaded login start again |
 | A finished domain edit looked stuck | By design `list` only reads; the app retries 4 times while its Domains tab is open | The rule is unchanged. `list` now names the edit and the command to run |
+| The app left its tunnel running when macOS ended it without Quit | Only the Quit menu stopped the owned run | The app stops the owned run on its final exit event |
+| Built app's signature incomplete | No signing identity was set, so the bundle was left without a full signature | The build signs it ad hoc; `codesign --verify --deep --strict` passes with no manual step |
 | Flaky "equal-revision file substitution" test | Its proof lasts 6.5 s and the test timeout was 10 s; not the 4500 ms limit | The proof is renewed before the last step. Added delays that made it fail now pass |
 
 ## Automated tests
 
 | Suite | Passed | Failed |
 | --- | --- | --- |
-| Main | 268 | 0 |
+| Main | 272 | 0 |
 | Rust | 91 | 0 |
 | Screens | 76 | 0 |
 | Browser (WebKit) | 20 | 0 |
 | Built app | 5 | 0 |
 | Linux container: end a removed Mac's sessions | 4 | 0 |
 
-Both type checks are clean. The app was built without the optional `cpu-features` package, which is not compiled on this machine.
+Main and Rust were run again on 4 Dec at the release commit. Both type checks are clean. The app was built without the optional `cpu-features` package, which is not compiled on this machine.
 
 ## The stuck run: not reproduced
 
