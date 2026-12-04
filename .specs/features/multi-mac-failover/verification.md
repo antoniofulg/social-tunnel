@@ -26,7 +26,9 @@ Tunnel off, 4 Dec: for five listed pages, Chrome's log shows no listed site reac
 
 From 3 Dec 23:20 to 4 Dec 00:26 the supervisor did not restart on its own and no `cdp_timeout` was logged. The one failed health check came 6 s after the services restart test. This is too short to say the disconnections seen before the upgrade are gone.
 
-Chrome also contacts `accounts.meta.com` from Instagram and Facebook pages. It is not on the list, so it goes direct from the server's address. The list was not changed.
+Chrome also contacts `accounts.meta.com` from Instagram and Facebook pages. It was not on the list, so it went direct from the server's address. The owner chose to add `meta.com`; it now goes through the tunnel.
+
+Server grown to two slots on 4 Dec with `adopt-slots`, at the owner's request: about 15 s offline. Afterwards `doctor` passed, four listed sites opened, Chrome's policy listed both ports, and an unrelated user could bind neither port. Only one Mac is enrolled, so failover is still untested. Two things were missing on that server: nothing recreated the `/run` directories at boot, and the agents' firewall allowed only the first port. Both were added. A reboot was not tested.
 
 ## Fixed in v0.3.1
 
