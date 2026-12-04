@@ -134,6 +134,40 @@ impl FleetView {
     }
 }
 
+/// The Macs the tray and Settings show, with the enrollment scope they were read under.
+#[derive(Default)]
+pub struct FleetList {
+    shown: Option<(u64, FleetView)>,
+    /// The newest read already shown; an older one that ends later is dropped.
+    seen: u64,
+}
+
+impl FleetList {
+    pub fn shown(&self) -> Option<&FleetView> {
+        self.shown.as_ref().map(|(_, fleet)| fleet)
+    }
+
+    /// Drops a list read under another enrollment; true when it did.
+    pub fn enrolled_in(&mut self, scope: u64) -> bool {
+        self.shown.as_ref().is_some_and(|(at, _)| *at != scope) && self.lost()
+    }
+
+    /// The enrollment is gone; true when there was a list to drop.
+    pub fn lost(&mut self) -> bool {
+        self.shown.take().is_some()
+    }
+
+    /// Takes a finished read begun under `scope`, unless `current` is another one or a newer read ended first.
+    pub fn keep(&mut self, current: u64, scope: u64, read_id: u64, fleet: Option<FleetView>) -> bool {
+        if scope != current || read_id < self.seen {
+            return false;
+        }
+        self.seen = read_id;
+        self.shown = fleet.map(|fleet| (scope, fleet));
+        true
+    }
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Invite {

@@ -542,17 +542,7 @@ export function guardedPlatform(m: Manifest, staging: boolean) {
   }
   policyScope();
   return {
-    // Ends sessions sshd already admitted for these accounts. Only processes in the attested sshd leaf
-    // are touched, so a colliding UID elsewhere is never signalled.
-    evict(accounts: readonly Account[]) {
-      const uids = new Set(accounts.map((a) => a.uid));
-      for (const pid of readdirSync("/proc")) {
-        if (!/^[1-9]\d*$/.test(pid)) continue;
-        const p = proc(pid);
-        if (!p || !uids.has(p.uid) || p.cgroup !== g.cgroup) continue;
-        try { process.kill(Number(pid), "SIGKILL"); } catch { /* already gone */ }
-      }
-    },
+    evict: (accounts: readonly Account[]) => endSessions(g.cgroup, accounts),
     profileIdentity: `${profile.dev}:${profile.ino}`,
     probe() {
       probeGuard(m, g);
@@ -578,6 +568,18 @@ export function guardedPlatform(m: Manifest, staging: boolean) {
       return null;
     },
   };
+}
+
+// Ends sessions sshd already admitted for these accounts. Only processes in the attested sshd leaf
+// are touched, so a colliding UID elsewhere is never signalled.
+export function endSessions(cgroup: string, accounts: readonly Account[]): void {
+  const uids = new Set(accounts.map((a) => a.uid));
+  for (const pid of readdirSync("/proc")) {
+    if (!/^[1-9]\d*$/.test(pid)) continue;
+    const p = proc(pid);
+    if (!p || !uids.has(p.uid) || p.cgroup !== cgroup) continue;
+    try { process.kill(Number(pid), "SIGKILL"); } catch { /* already gone */ }
+  }
 }
 
 export function proc(pid: string | number, readExecutable = false) {

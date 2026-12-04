@@ -1,64 +1,85 @@
 # Multi-Mac failover verification
 
-Date: 2026-12-03. Code: `ff7a8c5` (PR #6) plus the fixes on `fix/v030-verification-findings`.
+Date: 2026-12-03. Code: PR #6, the fixes in PR #7, and the branch `fix/v030-remaining-gaps`.
 
-**Result: not ready to call done.** The code passes its automated tests and a fresh review. Nothing was tested on a real Linux server, because v0.3.0 is not released and there is no throwaway server.
-
-## Starting point
-
-Checked read-only on an installed v0.2.1 with one Mac (manifest version 1). Its tunnel answered 502 for every site tried until the program on the Mac was restarted. Five sites then answered, and a site off the list got 403. **The cause is not known, so it can come back.**
+**Result: the code passes its automated tests. It is not ready to call done.** The cause of the stuck run is still unknown. Nothing was tested on a real server or with two real Macs.
 
 ## Automated tests
 
-| Suite | Result |
-| --- | --- |
-| Type check and main tests | Clean; 257 passed, 0 failed |
-| Rust | 88 passed, 0 failed |
-| Screens | 69 passed (before the fixes; no screen code changed) |
-| Browser (WebKit) | 20 passed (before the fixes; no screen code changed) |
-| Built app | 5 passed, with the fixes; only tests were added after that build |
-
-## Real tests
-
-| # | Test | Result |
+| Suite | Passed | Failed |
 | --- | --- | --- |
-| 1-15 | Join, failover, sleep, modes, removal, binds, reboot, health check | Not tested: waiting for the release and a second Mac |
-| 16-18 | Half-broken Mac, crash recovery, role epoch change | Not tested: the owner chose not to use a throwaway server |
+| Main | 268 | 0 |
+| Rust | 91 | 0 |
+| Screens | 76 | 0 |
+| Browser (WebKit) | 20 | 0 |
+| Built app | 5 | 0 |
+| Linux container: end a removed Mac's sessions | 4 | 0 |
 
-## Bugs found and fixed
+Both type checks are clean. The app was built without the optional `cpu-features` package, which is not compiled on this machine.
 
-Each test failed before its fix and passes after it.
+## The stuck run: not reproduced
+
+An installed v0.2.1 answered 502 for every site until its program was restarted. Status said "connected" and `doctor` passed.
+
+Tests in a separate process on a Mac with no tunnel:
+
+| Simulated | Lookup used by the run | The Mac's normal lookup | Fits? |
+| --- | --- | --- | --- |
+| DNS servers cannot be reached | Fails in 1 ms | Works | Yes, but what blocked them is unknown |
+| DNS settings cannot be read | Fails after 24 to 30 s | Works | No: too slow |
+| No open files left | Fails in 1 ms | Not tested | No: status could not be saved either |
+| 900 lookups, a third cancelled | 0 errors, no open files left behind | Not tested | No |
+
+Why the first row matters: `run` asks the DNS servers directly, while `doctor` uses the Mac's normal lookup. `doctor` can therefore pass while `run` fails.
+
+Not tested: network change, sleep and wake, VPN, DNS server change. They would have disturbed a laptop in daily use. The installed tunnel's logs were not available. **No fix was made, because there is no proven cause.** If it happens again, `status` and `doctor` now give the site and the error.
+
+## Bugs fixed on this branch
 
 | Bug | Fix | Test |
 | --- | --- | --- |
-| After a shared outage a healthy Mac was kept out about 55 s | A dead session is ended, and its Mac may return at once, at most once in 5 minutes | MM9, MM61, MM63, MM64 |
-| A new session inherited the silence of the old one | The 12 s wait starts over with a new session | MM62 |
-| A stuck run looked healthy in `status` and `doctor`, and DNS and dial errors were lost | The run records since when its requests fail, the site and the error. `doctor` blames it only if it reaches that site itself | C6, C36 and C49 cases, MM66 |
-| `leave` could delete the keys of a run that was starting | `leave` holds the run lock | MM52 |
+| A failed last step of `join` left its domain file and mode | Both are put back | MM70 |
+| A second invite could delete keys the server had accepted | Sent keys are recorded first; `leave` is the way out | MM71 |
+| `run` used files read before it held the lock | It reads them again under the lock | MM72 |
+| A `run` during `leave` said "already running" | It names the leave; the error code is the same | MM73 |
+| No check after a join that timed out; the tunnel could stay stopped | Both are handled | mm74 |
+| The check after a join could reuse an older result | It always runs a new check | mm75 |
+| The app did not show a failure found after the join | The later check decides | MM77, MM78, MM82, MM83 |
+| `doctor` tried only the last failing site | It tries up to 8 | C49 |
+| `doctor` could blame the tunnel after a site recovered, and followed the wall clock | The run tries its failing sites every 30 s, on a steady clock | C6 cases |
 
-Reviewed by fresh readers. The first versions failed review and were fixed. The last review passed up to `205ae98`; only tests were added after it.
+The TypeScript tests failed before their fix. For the Rust tests, putting each old bug back made its test fail.
 
-## Tests added for code that had none
+## Tests added
 
-- The tunnel starts again when the app reconnects after exit 13: mm67.
-- `doctor` skips the Mac list when a single Mac's tunnel is off: MM65.
-- The app reads replies captured from the real CLI: MM68. The screen tests still use hand-written data.
-- Losing the enrollment ends the Mac list: mm69 covers the decision, not the tray line that drops the list.
+- The decisions after a join, and dropping the Mac list: mm74, mm75, mm76. The calls to them from the live app are not tested.
+- Screens with captured CLI replies: MM79, MM80, MM81.
+- Ending a removed Mac's sessions (M5): `tests/linux-sessions-proof.ts`, with stand-in processes and not real SSH sessions.
+
+## Security review
+
+Two fresh reviews found nothing of high severity. The first found two medium problems, now fixed: a removed site could still be dialled for up to 5 s by the run's own retry, and a join that never reached the server blocked the next invite. The second found no security hole and two screen bugs, also fixed. The last screen fix, one redundant check removed and one test added came after the second review.
 
 ## Known gaps
 
-Minor, not fixed:
+- A crash, or a full disk during the undo, between writing the mode and the config can leave the new mode. Nothing connects without a config, but a later `join` without `--mode` uses it. The crash case is older than this branch.
+- A join cut short by unreleased v0.3.0 code has no record that its keys were sent. A second invite can still delete them.
+- If a crashed join's process number is reused by a `run`, the message names a leave. The code is the same.
+- A site the run cannot retry (traffic not open) can still be blamed for up to 10 minutes.
+- By owner decision: a silent Mac that reconnects more often than every 10 s is never ended, and a second shared outage within 5 minutes holds a healthy Mac out for 60 s.
 
-- A `run` that loaded its files just before `leave` took the lock can lose them. By reading, it then refuses to start.
-- A `run` started during `leave` says it is already running.
-- `join` writes the domain file and the mode before its final step, and a second invite can delete keys that the server already accepted. That leaves an unused Mac on the server until it is revoked.
-- The check after a join is not set when the join timed out, can reuse an older result, and its wiring in the app has no test. The join form does not show a later failure.
-- `doctor` may blame the tunnel for up to 10 minutes after a site recovers, checks only the last failing site, and follows the wall clock.
-- A silent Mac that reconnects more often than every 10 s is never ended. This was already so.
-- A second shared outage within 5 minutes still holds a healthy Mac out for 60 s.
+## Not tested
 
-Not tested: a Mac that changes during a Chrome check (needs Chrome on Linux), ending a removed Mac's live sessions (M5), the home-network guard check (needs Location permission), eBPF guards, systemd units, `adopt-slots`, real Chrome failover, and clicking through the Mac app.
+| Item | Reason |
+| --- | --- |
+| Tests 1 to 15: real join, failover, sleep, reboot | Need the release and a second Mac |
+| Tests 16 to 18: half-broken Mac, crash recovery, role epoch | The owner chose no throwaway server |
+| A Mac that changes during a Chrome check | Needs Linux with Google Chrome |
+| Real SSH sessions ending (M5) | Needs a full Linux server |
+| Home-network guard check | Needs Location permission |
+| eBPF guards, systemd units, `adopt-slots`, real Chrome failover | Need a Linux server |
+| Clicking through the Mac app | Not done |
 
 ## Undo
 
-Nothing was installed on the server or the Mac. To drop these fixes, close their pull request.
+Nothing was installed on the server or the Mac. To drop this work, close its pull request.

@@ -338,11 +338,14 @@ export async function runDoctor(
         if (!(await reaches(host))) return failed;
         // This process can be fine while the running one is stuck. A site that is down for both proves nothing.
         const run = evaluateStatus(readState(statePath(configPath)), pidAlive, Date.now(), DEFAULTS.staleMs, config);
-        const stuck = run.failing && normalizeHost(run.failing.host);
         // A managed run serves the server's list, which may be newer than the config's.
         const served = [...config.domains, ...(enrollment && readActiveHome(enrollment, run.pid)?.domains || [])];
-        if (run.failing && run.pid !== null && stuck && isAllowed(stuck, served) && await reaches(stuck)) {
-          return fail(`the running tunnel (pid ${run.pid}) cannot reach ${stuck}, but this check can; its requests fail since ${run.failing.since}, the last with ${run.failing.error}`,
+        const tried = run.pid === null || !run.failing ? [] : (run.failing.sites ?? [run.failing]).map(({ host, error }) => ({ host: normalizeHost(host), error }))
+          .filter((site): site is { host: string; error: string } => !!site.host && isAllowed(site.host, served));
+        const works = await Promise.all(tried.map((site) => reaches(site.host)));
+        const stuck = tried.filter((_, i) => works[i]).at(-1);
+        if (run.failing && stuck) {
+          return fail(`the running tunnel (pid ${run.pid}) cannot reach ${stuck.host}, but this check can; its requests fail since ${run.failing.since}, the last there with ${stuck.error}`,
             "Note the error above, then restart social-tunnel.", EXIT.down);
         }
         return pass(`${host}:443 is reachable from this computer`);

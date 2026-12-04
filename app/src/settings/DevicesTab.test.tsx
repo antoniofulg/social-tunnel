@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { notSetUp, snapshot } from "../fixtures";
+import { doctor, notSetUp, snapshot, unreadable } from "../fixtures";
+import replies from "../../src-tauri/tests/fixtures/cli-replies.json";
 import { stopWords } from "../route";
 import { installIpc } from "../test-support";
 import type { Device, Fleet, Snapshot, View } from "../types";
@@ -216,6 +217,67 @@ describe("joining and monitor mode", () => {
     await click("Join");
     expect(screen.getByText("Joined, but a check failed. See the Status tab.")).toBeTruthy();
   });
+  it("[MM77] a failure found after the join replaces the good result, in Set Up and in the header", async () => {
+    const late = (failed: boolean, startedAt = Date.now() + 1000) => ({ ...doctor(failed ? { failAt: "egress", exit: 10 } : {}), startedAt });
+    const ipc = await open(notSetUp(), { join_server: () => true }, "setup");
+    fireEvent.change(screen.getByLabelText(/Paste the invite code/), { target: { value: "stj1.x" } });
+    await click("Join");
+    expect(screen.getByText("Joined. Every check passed.")).toBeTruthy();
+    // An older check says nothing about the join.
+    ipc.emit("snapshot", { ...notSetUp(), doctor: late(true, Date.now() - 60_000) });
+    expect(screen.getByText("Joined. Every check passed.")).toBeTruthy();
+    ipc.emit("snapshot", { ...notSetUp(), doctor: late(true) });
+    expect(screen.getByText("Joined, but a check failed. See the Status tab.")).toBeTruthy();
+    expect(screen.queryByText("Joined. Every check passed.")).toBeNull();
+    ipc.emit("snapshot", managed({ doctor: late(true) }));
+    expect(screen.getByText("Joined, but a check failed. See the Status tab.")).toBeTruthy();
+    ipc.emit("snapshot", managed({ doctor: late(false) }));
+    expect(screen.getByText("Joined. Every check passed.")).toBeTruthy();
+  });
+  it("[MM82] a join result ends with the setup it was about, with a new join, and with time", async () => {
+    let answer: () => unknown = () => true;
+    const ipc = await open(notSetUp(), { join_server: () => answer() }, "setup");
+    const submit = async () => {
+      fireEvent.change(screen.getByLabelText(/Paste the invite code/), { target: { value: "stj1.x" } });
+      await click("Join");
+    };
+    await submit();
+    answer = () => Promise.reject({ code: "invite_invalid" });
+    await submit();
+    expect(screen.queryByText(/^Joined/)).toBeNull();
+    answer = () => true;
+    await submit();
+    ipc.emit("snapshot", managed({ doctor: null }));
+    expect(screen.getByText("Joined. Every check passed.")).toBeTruthy();
+    // Days later a failed check is not about the join.
+    ipc.emit("snapshot", managed({ doctor: { ...doctor({ failAt: "egress", exit: 10 }), startedAt: Date.now() + 86_400_000 } }));
+    expect(screen.queryByText(/^Joined/)).toBeNull();
+  });
+  it("[MM83] a leave ends the join result, also after a status that could not be read", async () => {
+    const ipc = await open(notSetUp(), { join_server: () => true }, "setup");
+    for (const between of [[], [unreadable()]]) {
+      fireEvent.change(screen.getByLabelText(/Paste the invite code/), { target: { value: "stj1.x" } });
+      await click("Join");
+      ipc.emit("snapshot", managed({ doctor: null }));
+      expect(screen.getByText("Joined. Every check passed.")).toBeTruthy();
+      for (const snap of [...between, notSetUp()]) ipc.emit("snapshot", snap);
+      ipc.emit("settings-view", "setup");
+      expect(screen.queryByText(/^Joined/)).toBeNull();
+    }
+  });
+  it("[MM78] a join that timed out shows its result only once the Mac turns out to be set up and was checked", async () => {
+    const ipc = await open(notSetUp(), { join_server: () => Promise.reject({ code: "timed_out" }) }, "setup");
+    fireEvent.change(screen.getByLabelText(/Paste the invite code/), { target: { value: "stj1.x" } });
+    await click("Join");
+    expect(screen.getByRole("alert").textContent).toContain("may or may not have worked");
+    const failed = { ...doctor({ failAt: "egress", exit: 10 }), startedAt: Date.now() + 1000 };
+    ipc.emit("snapshot", { ...notSetUp(), doctor: failed });
+    expect(screen.queryByText(/^Joined/)).toBeNull();
+    ipc.emit("snapshot", managed({ doctor: null }));
+    expect(screen.queryByText(/^Joined/)).toBeNull();
+    ipc.emit("snapshot", managed({ doctor: failed }));
+    expect(screen.getByText("Joined, but a check failed. See the Status tab.")).toBeTruthy();
+  });
   it("[MM34] a Mac in monitor mode can edit the list the server has proven", async () => {
     const ipc = await open(managed({ fleet: fleet() }, { state: "monitor", mode: "monitor" }), {
       get_domains: () => ({ state: "ready", active: { revision: 3, domains: ["instagram.com"] }, pending: null }),
@@ -226,5 +288,48 @@ describe("joining and monitor mode", () => {
     await click("Add");
     await act(async () => void fireEvent.click(within(screen.getByRole("group", { name: "Add wipo.int?" })).getByRole("button", { name: "Add" })));
     expect(ipc.calls("edit_domain")).toEqual([{ scope: 1, operation: "add", host: "wipo.int", expectedRevision: 3 }]);
+  });
+});
+
+// What the CLI really prints; [MM68] in tests/devices.test.ts keeps the file true. The app checks these
+// replies and passes them on, so each stand-in below does only what app/src-tauri/src/devices.rs does.
+describe("real CLI replies", () => {
+  const realFleet = (name: "list" | "list-invited" | "promote" | "revoke"): Fleet => {
+    const { ok, command, action, ...view } = replies[name].body;
+    expect([ok, command, action]).toEqual([true, "devices", name.split("-")[0]]);
+    return view as Fleet;
+  };
+  const refused = (name: "revoke-unknown" | "join-used") => () => Promise.reject({ code: replies[name].body.error.code });
+  it("[MM79] the list, a promotion and a revoke show what the server really answered", async () => {
+    await open(managed(), { get_devices: () => realFleet("list"), promote_device: () => realFleet("promote"), revoke_device: () => realFleet("revoke") });
+    expect(rows()[0]).toMatch(/Mac 1 \(this Mac\).*Primary · port 8888/);
+    expect(rows()[1]).toMatch(/MacBook.*Fallback 1 · port 8889/);
+    expect(screen.getByText(/No Mac is routing\./)).toBeTruthy();
+    await click("Make Primary");
+    expect(rows()[0]).toMatch(/MacBook.*Primary/);
+    await click("Revoke MacBook");
+    await act(async () => void fireEvent.click(within(screen.getByRole("group", { name: "Revoke MacBook?" })).getByRole("button", { name: "Revoke" })));
+    expect(rows()).toHaveLength(1);
+  });
+  it("[MM80] an invite, its waiting line and a refused revoke read right", async () => {
+    const { code, joinCommand, invite } = replies.invite.body;
+    await open(managed(), { get_devices: () => realFleet("list-invited"), revoke_device: refused("revoke-unknown"),
+      invite_device: () => ({ code, joinCommand, name: invite.name, role: invite.role, port: invite.port, expiresAt: invite.expiresAt }) });
+    expect(screen.getByText(/Waiting for MacBook/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "+ Add Mac" }).getAttribute("aria-disabled")).toBe("true");
+    await click("Cancel Invite");
+    expect(screen.getByRole("alert").textContent).toBe("That Mac is no longer enrolled.");
+  });
+  it("[MM81] a join that worked, a used code and a saved mode read right", async () => {
+    let answer: () => unknown = refused("join-used");
+    await open(notSetUp(), { join_server: () => answer() }, "setup");
+    fireEvent.change(screen.getByLabelText(/Paste the invite code/), { target: { value: "stj1.x" } });
+    await click("Join");
+    expect(screen.getByRole("alert").textContent).toBe("The server did not accept this code. It may be expired or already used.");
+    expect(replies.join.body.joined).toBe(true);
+    answer = () => replies.join.exit === 0;
+    await click("Join");
+    expect(screen.getByText("Joined. Every check passed.")).toBeTruthy();
+    expect(replies.mode.body).toMatchObject({ ok: true, mode: "monitor" });
   });
 });

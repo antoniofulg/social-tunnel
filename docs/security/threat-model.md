@@ -154,7 +154,7 @@ This part models the multi-Mac code. It replaces the "no code yet" status above 
 | M2 | Pairing is sent to a fake server | The code carries the pinned host key; join checks it and has no trust-on-first-use | SEC-011 |
 | M3 | Key text adds an `authorized_keys` option or a second key | Keys are parsed strictly and written with a fixed prefix | SEC-003, SEC-008 |
 | M4 | The invite account is used for something else | It can only send `join`; editors cannot | SEC-005, SEC-012 |
-| M5 | A revoked Mac keeps access | Keys are deleted first, then sessions end and its requests are refused | SEC-004, MM20, SEC-016 (the kill itself is not tested: it needs Linux) |
+| M5 | A revoked Mac keeps access | Keys are deleted first, then sessions end and its requests are refused | SEC-004, MM20, SEC-016; `tests/linux-sessions-proof.ts` (stand-in processes, not real SSH sessions) |
 | M12 | A revoked Mac returns with an invite it made earlier | Its invites end with it; any invite can be cancelled | SEC-014 |
 | M13 | A reused key trips the duplicate-key guard and stops SSH | A key already used by any account is refused | SEC-015 |
 | M14 | A new Mac on an unlisted port makes the server restart until it stops | Every slot's port is always listed; an invite needs its port listed first | MM41 |
@@ -163,6 +163,7 @@ This part models the multi-Mac code. It replaces the "no code yet" status above 
 | M8 | A Mac away from home carries traffic | Monitor opens no forward; an unreadable mode file means monitor | SEC-010, MM17 |
 | M9 | Migration changes an enrolled identity | `adopt-slots` may only add | SEC-006 |
 | M10 | A Mac accepts an old or foreign domain list | It follows only the server's proven list, and never an older one | MM14, MM15, MM16 |
+| M15 | A failing run's own retry reaches a site it may not | Only sites on the list, checked public addresses, port 443, no data sent, at most 8 sites every 30 s; a removal ends it first | [domains C6] in `tests/managed-domain-home-cases.ts` |
 | M11 | The code leaks through a process list or webview | The app passes it in the environment and copies only the invite it made itself | SEC-013 (`app/src-tauri/tests/devices.rs`) |
 
 **Left over.**

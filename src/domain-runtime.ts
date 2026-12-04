@@ -1,3 +1,4 @@
+import { isRefusedAddress } from "./address-guard";
 import { hashBytes } from "./domain-policy";
 import { readDomainLocal, writeDomainLocal, type ManagedEnrollment } from "./domain-enrollment";
 import { createProofOutbox } from "./domain-proof-outbox";
@@ -189,11 +190,17 @@ interface ManagedRunOptions {
   dial: Dialer;
   pollMs?: number;
   log?: Log;
+  // A clock that only moves forward; the wall clock can be set back or jump ahead.
+  now?: () => number;
 }
 
 // A few failures in a row, and recent: what failed yesterday says nothing about now.
 const FAILING_AFTER = 5;
 const FAILING_FOR_MS = 10 * 60_000;
+// How often, and for how long, a failing run tries its failing sites itself.
+const RETRY_MS = 30_000;
+const RETRY_TIMEOUT_MS = 5_000;
+const MAX_FAILING_SITES = 8;
 
 export function createManagedRun(options: ManagedRunOptions) {
   const { client, enrollment } = options;
@@ -214,7 +221,12 @@ export function createManagedRun(options: ManagedRunOptions) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let failures = 0;
   let failedAt = 0;
-  let failing = { since: "", host: "", error: "" };
+  let failingSince = "";
+  // The sites of the current run of failures, the latest last.
+  const failingSites = new Map<string, { error: string; at: number }>();
+  let retriedAt = 0;
+  let retry: { stop: AbortController; done: Promise<void> } | undefined;
+  const now = options.now ?? (() => performance.now());
   let acknowledged: { receipt: ProxyPublicationReceipt; incarnation: number } | undefined;
   const canaries = createProofOutbox((proof) => client.attest(proof));
   const bound = { version: 1, binding: enrollment.binding, enrollment: enrollment.enrollment, epoch: enrollment.epoch } as const;
@@ -237,10 +249,16 @@ export function createManagedRun(options: ManagedRunOptions) {
       const { status, host } = entry;
       if (status === 200) failures = 0;
       else if (status === 502 || status === 504) {
-        if (Date.now() - failedAt >= FAILING_FOR_MS) failures = 0;
-        failedAt = Date.now();
-        failing = { since: failures++ === 0 ? new Date(failedAt).toISOString() : failing.since, host: host ?? "",
-          error: sanitize(entry.error ?? (status === 504 ? "timeout" : "unknown")).slice(0, 100) };
+        if (now() - failedAt >= FAILING_FOR_MS) failures = 0;
+        failedAt = now();
+        if (failures++ === 0) {
+          failingSince = new Date().toISOString();
+          failingSites.clear();
+          retriedAt = failedAt;
+        }
+        failingSites.delete(host ?? "");
+        failingSites.set(host ?? "", { error: sanitize(entry.error ?? (status === 504 ? "timeout" : "unknown")).slice(0, 100), at: failedAt });
+        if (failingSites.size > MAX_FAILING_SITES) failingSites.delete(failingSites.keys().next().value!);
         options.log?.("proxy request", entry);
       }
       if (status !== 403 || !proofHost(host) || !connected || stopping || settling || (fleet && unsaved)) return;
@@ -312,7 +330,10 @@ export function createManagedRun(options: ManagedRunOptions) {
     try {
       recordLive(null);
       recordJournal(active, next);
+      // Like every request to a removed site, the run's own try there ends before the change counts.
+      retry?.stop.abort();
       const ack = await proxy.activate(active.revision, next);
+      await retry?.done;
       if (!ack.ok) throw new Error("activation conflict");
       active = ack.snapshot;
       unsaved = true;
@@ -336,8 +357,49 @@ export function createManagedRun(options: ManagedRunOptions) {
     await client.receipt(acknowledged.receipt);
   }
 
+  function failing() {
+    const sites = [...failingSites].map(([host, { error }]) => ({ host, error }));
+    const last = sites.at(-1);
+    return last && failures >= FAILING_AFTER && now() - failedAt < FAILING_FOR_MS ? { since: failingSince, ...last, sites } : null;
+  }
+
+  // A site can come back while nobody asks for it. This run then finds out by itself, so it is not
+  // blamed for a failure that is over. A try that fails changes nothing.
+  async function reaches(host: string, signal: AbortSignal): Promise<boolean> {
+    const open = () => !signal.aborted && active.allows(host);
+    if (!open()) return false;
+    const address = (await options.resolve(host, signal)).find((a) => !isRefusedAddress(a));
+    if (address === undefined || !open()) return false;
+    const socket = await options.dial(address, 443, signal);
+    const closed = socket.closed ? undefined : new Promise<void>((resolve) => socket.once("close", () => resolve()));
+    socket.on("error", () => {});
+    socket.destroy();
+    await closed;
+    return open();
+  }
+
+  function retryFailing() {
+    const found = failing();
+    if (!found || retry || settling || !(allow || performance.now() < matcherUntil) || now() - retriedAt < RETRY_MS) return;
+    retriedAt = now();
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), RETRY_TIMEOUT_MS);
+    const startedAt = retriedAt;
+    const done = Promise.all(found.sites.map(async ({ host }) => {
+      const reached = await reaches(host, stop.signal).catch(() => false);
+      // Unless a request failed there again meanwhile.
+      if (reached && (failingSites.get(host)?.at ?? startedAt) < startedAt) failingSites.delete(host);
+    })).then(() => {
+      clearTimeout(timer);
+      retry = undefined;
+      if (failingSites.size === 0) failures = 0;
+    });
+    retry = { stop, done };
+  }
+
   function kick() {
     if (busy || !connected || stopping) return;
+    retryFailing();
     busy = poll(incarnation).catch(() => {
       matcherUntil = 0;
       try { recordLive(null); } catch {}
@@ -349,7 +411,7 @@ export function createManagedRun(options: ManagedRunOptions) {
 
   return {
     handle: proxy.handle,
-    failing: (now = Date.now()) => failures >= FAILING_AFTER && now - failedAt < FAILING_FOR_MS ? failing : null,
+    failing,
     onState(state: TunnelState) {
       matcherUntil = 0;
       if (state === "connected" && !stopping) {
@@ -360,6 +422,7 @@ export function createManagedRun(options: ManagedRunOptions) {
       } else {
         connected = false;
         allow = false;
+        retry?.stop.abort();
         clearTimeout(timer);
         acknowledged = undefined;
         canaries.clear();
@@ -370,8 +433,9 @@ export function createManagedRun(options: ManagedRunOptions) {
       stopping = true;
       connected = false;
       clearTimeout(timer);
+      retry?.stop.abort();
       canaries.clear();
-      await Promise.all([busy, canaries.settled()]);
+      await Promise.all([busy, retry?.done, canaries.settled()]);
       try { recordLive(null); } catch {}
     },
   };

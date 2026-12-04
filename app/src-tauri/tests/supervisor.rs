@@ -625,6 +625,45 @@ fn tray_c49_run_check_is_single_flight_and_shows_checking() {
 }
 
 #[test]
+fn mm75_the_check_after_a_join_waits_for_an_older_check_and_then_runs_its_own() {
+    let release = Arc::new(AtomicBool::new(false));
+    let gate = release.clone();
+    let seen = AtomicBool::new(false);
+    let runner = Arc::new(answer(move |_, _| {
+        let first = !seen.swap(true, Ordering::SeqCst);
+        while first && !gate.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        doctor_out(&doctor(if first { 10 } else { 0 }, first.then_some("forward"), T0))
+    }));
+    let doctors = Arc::new(Doctors::default());
+    let old = {
+        let (d, r) = (doctors.clone(), runner.clone());
+        std::thread::spawn(move || d.run(r.as_ref(), Path::new(PROGRAM), T0))
+    };
+    let started = Instant::now();
+    while !doctors.running() {
+        assert!(started.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let fresh = {
+        let (d, r) = (doctors.clone(), runner.clone());
+        std::thread::spawn(move || {
+            let now = d.begin_fresh(|| T0 + 5_000);
+            d.finish(r.as_ref(), Path::new(PROGRAM), now)
+        })
+    };
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(runner.calls.lock().unwrap().len(), 1, "two doctors at once");
+    release.store(true, Ordering::SeqCst);
+    assert_eq!(old.join().unwrap().unwrap().exit, 10);
+    let fresh = fresh.join().unwrap().unwrap();
+    assert_eq!((fresh.exit, fresh.started_at), (0, T0 + 5_000));
+    assert_eq!(runner.calls.lock().unwrap().len(), 2);
+    assert_eq!(doctors.latest(), Some(fresh));
+}
+
+#[test]
 fn tray_c50_disconnected_or_blocked_runs_doctor_at_most_every_30_s() {
     let mut tracker = Tracker::default();
     let mut latest: Option<Doctor> = None;

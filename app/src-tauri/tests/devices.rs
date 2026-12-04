@@ -198,6 +198,53 @@ fn mm60_the_check_after_a_join_waits_until_the_tunnel_has_been_up_for_a_while() 
 }
 
 #[test]
+fn mm74_a_join_that_worked_or_timed_out_is_checked_again_and_one_that_failed_is_not() {
+    use social_tunnel_app_lib::after_join::AfterJoin;
+    use std::cell::RefCell;
+    let run = |joined: Result<bool, DeviceCode>, configured: bool| {
+        let after = AfterJoin::default();
+        let steps = RefCell::new(Vec::new());
+        after.finish(&joined.map_err(Into::into), || steps.borrow_mut().push("reconnect"), || {
+            steps.borrow_mut().push("poll");
+            configured
+        });
+        // Not while the tunnel is down, then once it has been up for a while, and only once.
+        let due = [after.settled(false, 0), after.settled(true, 1_000), after.settled(true, 11_000), after.settled(true, 30_000)];
+        (steps.into_inner(), due)
+    };
+    let checked = [false, false, true, false];
+    for passed in [true, false] {
+        assert_eq!(run(Ok(passed), true), (vec!["reconnect", "poll"], checked));
+    }
+    // Cut off by the time limit: it may have finished, and then the tunnel must start too.
+    assert_eq!(run(Err(DeviceCode::TimedOut), true), (vec!["poll", "reconnect"], checked));
+    assert_eq!(run(Err(DeviceCode::TimedOut), false), (vec!["poll"], checked));
+    assert_eq!(run(Err(DeviceCode::InviteInvalid), true), (vec!["poll"], [false; 4]));
+}
+
+#[test]
+fn mm76_the_mac_list_is_dropped_when_its_enrollment_changes_or_is_lost_and_old_reads_do_not_return() {
+    use social_tunnel_app_lib::devices::FleetList;
+    let f = || fleet(fleet_json());
+    let mut list = FleetList::default();
+    assert!(list.keep(1, 1, 5, Some(f())));
+    assert!(list.shown().is_some());
+    assert!(!list.enrolled_in(1) && list.shown().is_some());
+    // The server or the config changed.
+    assert!(list.enrolled_in(2));
+    assert!(list.shown().is_none());
+    // A read begun under the old enrollment, or older than the one shown, ends later.
+    assert!(!list.keep(2, 1, 9, Some(f())) && list.shown().is_none());
+    assert!(list.keep(2, 2, 10, Some(f())));
+    assert!(!list.keep(2, 2, 9, None) && list.shown().is_some());
+    // The enrollment is gone while the scope stays.
+    assert!(list.lost() && list.shown().is_none());
+    assert!(!list.lost());
+    // A failed read shows no list, never an old one.
+    assert!(list.keep(2, 2, 11, Some(f())) && list.keep(2, 2, 12, None) && list.shown().is_none());
+}
+
+#[test]
 fn mm44_a_tunnel_nobody_routes_is_not_shown_as_healthy_and_an_unapplied_mode_is_named() {
     let mut down = fleet_json();
     down["activeDevice"] = Value::Null;

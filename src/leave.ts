@@ -5,7 +5,7 @@ import { protectedDirectory, syncDirectory } from "./domain-policy";
 import { inviteId } from "./device-protocol";
 import { wireObject } from "./domain-wire";
 import { DEFAULTS } from "./defaults";
-import { claimRun, lockPath, pidAlive, releaseRun } from "./state";
+import { claimRun, lockHolder, lockPath, pidAlive, releaseRun } from "./state";
 
 // The files `join` and `run` make in the enrollment folder, and nothing else.
 const JOINED = /^((tunnel|editor|proxy)\.key|(runtime|live|join|joined)\.json)$/;
@@ -17,6 +17,9 @@ export type LeaveResult = "left" | "not_joined" | "joining" | "running" | "unsaf
 export const joinLock = (configPath: string) => `${configPath}.join.lock`;
 // A dead process, or a lock older than any join can last, no longer counts.
 export const claimJoin = (configPath: string) => claimRun(joinLock(configPath), (pid, ageMs) => pidAlive(pid) && ageMs < 10 * 60_000);
+
+// Only leave holds both locks, so the process that holds the run lock is a leave and not a run.
+export const leaving = (configPath: string, runHolder: number) => lockHolder(joinLock(configPath)) === runHolder;
 
 const entry = (path: string) => lstatSync(path, { throwIfNoEntry: false });
 

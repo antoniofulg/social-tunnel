@@ -21,7 +21,8 @@ export interface DomainClient {
   attest(attestation: DomainAttestation): Promise<WireResult>;
 }
 // Separate from DomainClient: the tunnel and the domain list never need fleet administration.
-export interface DeviceClient { device(verb: DeviceVerb, body?: unknown): Promise<WireResult> }
+// `beforeSend` runs after the server was verified and signed in to, just before the body leaves.
+export interface DeviceClient { device(verb: DeviceVerb, body?: unknown, beforeSend?: () => void): Promise<WireResult> }
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const errors = {
@@ -34,7 +35,7 @@ const unavailable = { ok: false, code: "unavailable" } as const;
 
 export function domainRoleClient(role: DomainRole, target: SshTarget, timeoutMs = 4000, currentSelection?: () => boolean): DomainClient & DeviceClient {
   const changed = { ok: false, code: "conflict" } as const;
-  async function request(verb: DomainVerb, message?: unknown): Promise<WireResult> {
+  async function request(verb: DomainVerb, message?: unknown, beforeSend?: () => void): Promise<WireResult> {
     if (!ROLE_VERBS[role].has(verb)) return { ok: false, code: "unauthorized" };
     if (currentSelection?.() === false) return changed;
     const body = message === undefined ? "" : JSON.stringify(message);
@@ -90,6 +91,11 @@ export function domainRoleClient(role: DomainRole, target: SshTarget, timeoutMs 
               else result.resolve(unavailable);
             } catch { result.resolve(unavailable); }
           });
+          try { beforeSend?.(); } catch {
+            result.resolve(unavailable);
+            client.destroy();
+            return;
+          }
           channel.end(body);
         });
         try { return await result.promise; } finally { clearTimeout(timer); }
@@ -103,7 +109,7 @@ export function domainRoleClient(role: DomainRole, target: SshTarget, timeoutMs 
   return { inspect: () => request("inspect"), propose: request, begin: (id) => request("begin", id),
     reconcile: (id) => request("reconcile", id),
     receipt: (proof) => request("receipt", proof), attest: (proof) => request("attest", proof),
-    device: (verb, body = {}) => request(verb, body) };
+    device: (verb, body = {}, beforeSend) => request(verb, body, beforeSend) };
 }
 
 export const domainUInt = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
