@@ -1,6 +1,7 @@
 #!/bin/sh
 # Copies the built Social Tunnel.app to ~/Applications, replacing an older copy (criteria 80, 81).
-# SOCIAL_TUNNEL_BUNDLE overrides the bundle to copy (tests).
+# A loaded login start is registered again, because macOS refuses the swapped app otherwise.
+# SOCIAL_TUNNEL_BUNDLE overrides the bundle to copy, SOCIAL_TUNNEL_LAUNCHCTL the launchctl (tests).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 src=${SOCIAL_TUNNEL_BUNDLE:-$here/../src-tauri/target/release/bundle/macos/Social Tunnel.app}
@@ -77,3 +78,27 @@ if [ -d "$dest" ]; then /bin/mv -h "$dest" "$stage/old/"; fi
 publish "$staged"
 installed=yes
 echo "Installed $dest"
+
+# launchd keeps the code identity it saw when the job was loaded and kills the new app at launch
+# ("Launch Constraint Violation"). A job that is not loaded reads the new app at the next login.
+label=tech.antoniofulg.social-tunnel.tray
+plist=$HOME/Library/LaunchAgents/$label.plist
+launchctl=${SOCIAL_TUNNEL_LAUNCHCTL:-/bin/launchctl}
+domain=gui/$(/usr/bin/id -u)
+loaded() { "$launchctl" print "$domain/$label" >/dev/null 2>&1; }
+if [ -f "$plist" ] && loaded; then
+  "$launchctl" bootout "$domain/$label" || :
+  # bootout returns before launchd has dropped the job, and bootstrap fails until it has.
+  tries=0
+  while loaded && [ "$tries" -lt 20 ]; do
+    /bin/sleep 0.5
+    tries=$((tries + 1))
+  done
+  if ! "$launchctl" bootstrap "$domain" "$plist"; then
+    echo "The app is installed, but its login start could not be registered again. Run:" >&2
+    echo "  launchctl bootout $domain/$label" >&2
+    echo "  launchctl bootstrap $domain \"$plist\"" >&2
+    exit 1
+  fi
+  echo "Registered the login start again. Social Tunnel is opening."
+fi

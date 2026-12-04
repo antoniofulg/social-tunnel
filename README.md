@@ -65,6 +65,38 @@ With the protected server package, up to four Macs can share one server. Chrome 
 
 An invite works once and expires (15 minutes by default). It carries the server's pinned host key, so joining never trusts an unknown server. The new Mac makes its own keys; they never leave it. A Mac in monitor mode still sees the others and can edit domains. Domain edits made on one Mac reach the others on their own.
 
+### Add a Mac from one agent to another
+
+Run this on a Mac that is already enrolled. It makes the invite and copies one complete message, with the code inside, without printing it. Paste that message into the agent on the new Mac, with nothing else to copy.
+
+```sh
+C="$HOME/Applications/Social Tunnel.app/Contents/MacOS/social-tunnel"
+CODE=$("$C" devices invite --name "Mac 2" --role fallback --ttl 1h --json |
+  sed -n 's/.*"code":"\(stj1\.[A-Za-z0-9_-]*\)".*/\1/p')
+[ -n "$CODE" ] && pbcopy <<EOF && echo "Handoff copied." || echo "No invite was made."
+Join this Mac to Social Tunnel. The owner allows the join, opening the app and the checks below.
+Use the CLI only. Never repeat the code, IPs or keys in a reply, and save none of them to a file.
+
+1. If the app is missing, install it in ~/Applications as the README says:
+   https://github.com/antoniofulg/social-tunnel#home-computer-macos
+   If ~/Library/Application Support/social-tunnel exists, stop and ask the owner.
+2. Join in monitor mode, so no traffic goes out through this Mac yet:
+   C="\$HOME/Applications/Social Tunnel.app/Contents/MacOS/social-tunnel"
+   SOCIAL_TUNNEL_JOIN_CODE='$CODE' "\$C" join --mode monitor --json
+   Without ok: true, stop. Send the owner the error, and do not try again.
+3. Open the app and check. devices list must show every Mac:
+   open "\$HOME/Applications/Social Tunnel.app"; sleep 20
+   "\$C" status; "\$C" doctor; "\$C" devices list
+4. Ask the owner one thing: is this Mac at home? If yes, run the next line, wait 30 seconds and check again.
+   "\$C" mode --set active
+5. Report each step as passed, failed or not tested. Do not run leave, promote, revoke or invite.
+   Remind the owner to turn on Open at Login in the app menu. The CLI cannot do it.
+EOF
+unset CODE
+```
+
+The code works once and expires, but until then anyone who reads the message can join, so paste it only into your own agent. If it is lost, cancel it with `devices revoke <invite-id>` (`devices list` shows the id) and run this again. `join` without `--mode`, and the app's **Set Up**, join as active: on a Mac that is not at home, always use `--mode monitor`.
+
 Any enrolled Mac can invite, promote and revoke others, so enroll only Macs you trust. The mode is always your choice: the tool does not detect whether a Mac is at home.
 
 ## Safety rules
@@ -83,7 +115,7 @@ The full threat model is in [docs/security/threat-model.md](docs/security/threat
 
 ## Status
 
-**v0.2.** In daily use against one VPS with four agent environments.
+**v0.3.** In daily use against one VPS with four agent environments.
 
 | Piece | State |
 | --- | --- |
@@ -101,6 +133,13 @@ The full threat model is in [docs/security/threat-model.md](docs/security/threat
 
 Download the `Social-Tunnel-<version>-macos-arm64.zip` from the [latest release](https://github.com/antoniofulg/social-tunnel/releases/latest), unzip it, and move **Social Tunnel.app** to `~/Applications`. The build is not signed: on first launch, right-click the app and choose **Open**. Turn on **Open at Login** in the menu bar menu.
 
+**To update:** quit Social Tunnel, replace the app in `~/Applications`, then, if **Open at Login** is on, register it again. This also opens the app. Without it, macOS refuses the replaced app until you log in again ("Launch Constraint Violation"). If the second command fails, wait a few seconds and run it again.
+
+```sh
+launchctl bootout gui/$(id -u)/tech.antoniofulg.social-tunnel.tray
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/tech.antoniofulg.social-tunnel.tray.plist
+```
+
 From source, with [Bun](https://bun.sh) 1.4 or newer (macOS or Linux):
 
 ```sh
@@ -109,7 +148,7 @@ bun install
 bun src/cli.ts --help
 ```
 
-`cd app && bunx tauri build --bundles app` builds the app; `app/scripts/install-local.sh` installs it.
+`cd app && bunx tauri build --bundles app` builds the app; `app/scripts/install-local.sh` installs it and registers a loaded login start again.
 
 ### Tunnel key
 
@@ -165,10 +204,10 @@ Then run `social-tunnel doctor`, start the app (or `social-tunnel run`), and log
 | `social-tunnel run` | Holds the tunnel open and reconnects on its own. The app runs this for you |
 | `social-tunnel status` | Reports the tunnel state |
 | `social-tunnel doctor [--domain <host>]` | Tests every hop in order and names the first broken one with a fix |
-| `social-tunnel domains list` | Shows the domains the server's Chrome currently sends home |
+| `social-tunnel domains list` | Shows the domains the server's Chrome currently sends home. It only reads: a finished edit stays `unconfirmed` here until `retry` |
 | `social-tunnel domains add <host> --expected-revision <n>` | Proposes adding a domain; applies immediately |
 | `social-tunnel domains remove <host> --expected-revision <n>` | Proposes removing a domain; applies immediately |
-| `social-tunnel domains retry <operation-id>` | Checks an earlier edit until it is applied |
+| `social-tunnel domains retry <operation-id>` | Checks an earlier edit until it is applied. The app does this for 10 seconds while its Domains tab is open |
 | `social-tunnel devices list \| invite \| promote \| revoke` | Shows and manages the enrolled Macs |
 | `social-tunnel join --code <code>` | Enrolls this Mac and checks every hop. `$SOCIAL_TUNNEL_JOIN_CODE` keeps the code out of the process list |
 | `social-tunnel leave` | Removes what `join` made on this Mac, so it can join again |

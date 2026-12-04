@@ -27,7 +27,7 @@ use sidecar::{CancellableRunner, SidecarCall};
 use status::{read_status, StatusRead, MAX_STDOUT, STATUS_TIMEOUT_MS};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use supervisor::{ProcessSpawner, Supervisor};
+use supervisor::{ProcessSpawner, Supervisor, STOP_WAIT_MS};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::image::Image;
@@ -387,6 +387,29 @@ fn quit(app: &AppHandle) {
     state.domain_calls.close(&state.quitting);
 }
 
+/// macOS can end the app without Quit (`osascript` quit, Activity Monitor, logout). `RunEvent::Exit`
+/// comes just before the process ends, so stop the owned run here or it keeps the tunnel as an orphan.
+/// `try_lock`: a redraw can hold `core` while it waits for this thread.
+fn stop_on_exit(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.quitting.store(true, Ordering::SeqCst);
+    let deadline = now_ms() + STOP_WAIT_MS + 1_000;
+    let mut asked = false;
+    while now_ms() < deadline {
+        if let Ok(mut core) = state.core.try_lock() {
+            let Core { sup, spawner, .. } = &mut *core;
+            if !asked {
+                sup.quit(now_ms());
+                asked = true;
+            }
+            if sup.tick(now_ms(), spawner).exit {
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Reaps the child, fires restarts and the stop deadline, and exits once Quit has finished.
 fn supervise(app: &AppHandle) {
     let mut closing = false;
@@ -709,5 +732,10 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building social-tunnel")
-        .run(|_, event| settings::keep_running(&event));
+        .run(|app, event| {
+            settings::keep_running(&event);
+            if let tauri::RunEvent::Exit = event {
+                stop_on_exit(app);
+            }
+        });
 }

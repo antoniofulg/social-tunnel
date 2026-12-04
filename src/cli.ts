@@ -306,10 +306,14 @@ export async function main(argv: string[], io: Io): Promise<number> {
         }
         if (args.json) print({ ok: true, command: "domains", ...result.view });
         else {
-          const { state, active, queueBase } = result.view;
+          const { state, active, queueBase, pending } = result.view;
           io.stdout([state, ...(queueBase
             ? [`Configured revision ${queueBase.revision} (routing not confirmed)`, ...queueBase.domains]
-            : active?.domains ?? [])].join("\n") + "\n");
+            : active?.domains ?? []),
+          // `list` only reads; a finished edit stays pending here until `retry` checks it.
+          ...(pending?.host && state !== "recovery_required"
+            ? [`pending: ${pending.operation} ${sanitize(pending.host)} (${pending.phase}). Check it with: social-tunnel domains retry ${pending.operationId}`]
+            : [])].join("\n") + "\n");
         }
         return EXIT.ok;
       } finally { editor?.key.fill(0); }

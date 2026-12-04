@@ -33,7 +33,7 @@ An edit applies immediately and can interrupt what the agents are doing in their
 
 1. `social-tunnel domains list --json`. Use `active.revision` as the expected revision. `active` is `null` when the current state is unproven; retry `list` rather than guessing.
 2. `social-tunnel domains add <host> --expected-revision <revision> --json` (or `remove`). Pass a bare public hostname: no scheme, port, path, wildcard or IP. A domain covers its subdomains.
-3. A `pending` result holds `pending.operationId`. Run `social-tunnel domains retry <operation-id> --json` every few seconds until `state` is `applied`. Retry checks the same edit and never submits it twice.
+3. A `pending` result holds `pending.operationId`. Run `social-tunnel domains retry <operation-id> --json` every few seconds until `state` is `applied`. Retry checks the same edit and never submits it twice. Do not poll `list` instead: it only reads, and shows a finished edit as `unconfirmed` until `retry` sees it.
 4. Done when `state` is `applied` and `domains list` shows the new revision.
 
 Exit `10` with `conflict` means the revision changed or another edit is pending: list again and use the new revision. `recovery_required` needs the server administrator; stop and report it.
@@ -44,7 +44,7 @@ Run these on any enrolled Mac, with `--json`.
 
 - See them: `social-tunnel devices list --json`. `activeDevice` is the id of the Mac that routes now; `null` means none does and the chosen sites fail. `devices[].state` is `active`, `standby`, `monitor` or `offline`.
 - `status --json` adds `thisDevice`, `peers`, `activeRoute` and `vps`. State `monitor` exits `0`: that Mac is meant to carry nothing.
-- Add one: `devices invite --name <name> --role fallback --json` returns a `code` that works once. On the new Mac run `social-tunnel join --json` with the code in `$SOCIAL_TUNNEL_JOIN_CODE`. Done when it returns `ok: true`. Treat the code as a secret: never log it or save it to a file.
+- Add one: `devices invite --name <name> --role fallback --json` returns a `code` that works once. On the new Mac run `social-tunnel join --json` with the code in `$SOCIAL_TUNNEL_JOIN_CODE`. Done when it returns `ok: true`. Treat the code as a secret: never log it or save it to a file. Without `--mode` the new Mac joins as active; use `--mode monitor` unless it is at home. To hand the whole job to an agent on the new Mac, use the one-message command in the README, under "Add a Mac from one agent to another".
 - Reorder: `devices promote <device-id> --json`. Remove a Mac or cancel an invite: `devices revoke <id> --json`. Let a revoked Mac rejoin: `leave --json` on it, then `join`. Set this Mac: `mode --set active|monitor --json`.
 - Ask the user before `invite`, `promote`, `revoke`, `join`, `leave` or `mode --set`, naming the Mac. Use `active` only on a Mac that is at home.
 

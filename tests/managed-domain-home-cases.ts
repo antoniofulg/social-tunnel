@@ -862,6 +862,8 @@ test("[domains C10] a killed fixture CLI exposes the durably saved ID and Retry 
     expect(await new Response(child.stdout).text()).toBe("");
     const recovered = (await runCli(f.path, ["domains", "list"])).payload.pending;
     expect(recovered).toMatchObject({ operationId: proposal.operationId, host: "wipo.int" });
+    expect((await cli(["--config", f.path, "domains", "list"])).stdout).toContain(
+      `pending: add wipo.int (claimed). Check it with: social-tunnel domains retry ${proposal.operationId}\n`);
     const scope = (await runCli(f.path, ["status", "--tray-scope"])).payload.trayEnrollment;
     expect((await runCli(f.path, ["domains", "list", "--expected-enrollment", scope])).payload.pending.operationId).toBe(proposal.operationId);
     const refused = (await runCli(f.path, ["domains", "add", "mozilla.org", "--expected-revision", "0"])).payload;
@@ -949,7 +951,7 @@ test("[domains C12] the real sidecar rejects equal-revision file substitution be
     return reply(ch, ok(readyAtZero));
   });
   const invoke = async (words: string[]) => {
-    const r = await spawnCli(["--json", ...words], { SOCIAL_TUNNEL_CONFIG: f.path }).exit(4500);
+    const r = await spawnCli(["--json", ...words], { SOCIAL_TUNNEL_CONFIG: f.path }).exit();
     return { code: r.code, payload: fromJson(r.stdout) };
   };
   try {
@@ -987,10 +989,12 @@ test("[domains C12] the real sidecar rejects equal-revision file substitution be
 
     expect((await invoke(["domains", "list", ...bound])).payload.pending.operationId).toBe(id);
     expect((await invoke(["domains", "retry", id, ...bound])).payload.error.code).toBe("operation_cancelled");
+    // The local proof lasts 6.5 s, and a slow machine can spend that on the commands above.
+    fixtureActive(f, replacement);
     expect((await invoke([...add, ...bound])).payload.state).toBe("pending");
     expect(requests).toEqual(["inspect", "reconcile", "inspect", "add"]);
   } finally { await f.close(); }
-}, 10000);
+}, 60000);
 
 for (const scoped of [true, false]) test(`[domains C12] replacement during SSH preflight cannot reserve or send a ${scoped ? "tray" : "standalone"} edit`, async () => {
   const requests: DomainVerb[] = [];

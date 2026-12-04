@@ -78,9 +78,10 @@ fn tray_c56_closing_settings_keeps_the_app_running_with_its_tray_icon() {
     // Closing the last window raises an exit request with no code: refused. Quit's `app.exit(0)` passes.
     assert!(!settings::exit_allowed(None));
     assert!(settings::exit_allowed(Some(0)));
-    // The app passes every run event to that hook.
+    // The app passes every run event to that hook, and stops its owned run on the final exit.
     let lib = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs")).unwrap();
-    assert!(lib.contains(".run(|_, event| settings::keep_running(&event))"));
+    assert!(lib.contains(".run(|app, event| {\n            settings::keep_running(&event);"));
+    assert!(lib.contains("if let tauri::RunEvent::Exit = event {\n                stop_on_exit(app);"));
 }
 
 #[test]
