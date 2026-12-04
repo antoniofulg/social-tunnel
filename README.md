@@ -101,6 +101,13 @@ The full threat model is in [docs/security/threat-model.md](docs/security/threat
 
 Download the `Social-Tunnel-<version>-macos-arm64.zip` from the [latest release](https://github.com/antoniofulg/social-tunnel/releases/latest), unzip it, and move **Social Tunnel.app** to `~/Applications`. The build is not signed: on first launch, right-click the app and choose **Open**. Turn on **Open at Login** in the menu bar menu.
 
+**To update:** quit Social Tunnel, replace the app in `~/Applications`, then, if **Open at Login** is on, register it again. This also opens the app. Without it, macOS refuses the replaced app until you log in again ("Launch Constraint Violation").
+
+```sh
+launchctl bootout gui/$(id -u)/tech.antoniofulg.social-tunnel.tray
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/tech.antoniofulg.social-tunnel.tray.plist
+```
+
 From source, with [Bun](https://bun.sh) 1.4 or newer (macOS or Linux):
 
 ```sh
@@ -109,7 +116,7 @@ bun install
 bun src/cli.ts --help
 ```
 
-`cd app && bunx tauri build --bundles app` builds the app; `app/scripts/install-local.sh` installs it.
+`cd app && bunx tauri build --bundles app` builds the app; `app/scripts/install-local.sh` installs it and registers a loaded login start again.
 
 ### Tunnel key
 
@@ -165,10 +172,10 @@ Then run `social-tunnel doctor`, start the app (or `social-tunnel run`), and log
 | `social-tunnel run` | Holds the tunnel open and reconnects on its own. The app runs this for you |
 | `social-tunnel status` | Reports the tunnel state |
 | `social-tunnel doctor [--domain <host>]` | Tests every hop in order and names the first broken one with a fix |
-| `social-tunnel domains list` | Shows the domains the server's Chrome currently sends home |
+| `social-tunnel domains list` | Shows the domains the server's Chrome currently sends home. It only reads: a finished edit stays `unconfirmed` here until `retry` |
 | `social-tunnel domains add <host> --expected-revision <n>` | Proposes adding a domain; applies immediately |
 | `social-tunnel domains remove <host> --expected-revision <n>` | Proposes removing a domain; applies immediately |
-| `social-tunnel domains retry <operation-id>` | Checks an earlier edit until it is applied |
+| `social-tunnel domains retry <operation-id>` | Checks an earlier edit until it is applied. The app does this for 10 seconds while its Domains tab is open |
 | `social-tunnel devices list \| invite \| promote \| revoke` | Shows and manages the enrolled Macs |
 | `social-tunnel join --code <code>` | Enrolls this Mac and checks every hop. `$SOCIAL_TUNNEL_JOIN_CODE` keeps the code out of the process list |
 | `social-tunnel leave` | Removes what `join` made on this Mac, so it can join again |

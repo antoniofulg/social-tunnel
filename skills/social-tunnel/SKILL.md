@@ -33,7 +33,7 @@ An edit applies immediately and can interrupt what the agents are doing in their
 
 1. `social-tunnel domains list --json`. Use `active.revision` as the expected revision. `active` is `null` when the current state is unproven; retry `list` rather than guessing.
 2. `social-tunnel domains add <host> --expected-revision <revision> --json` (or `remove`). Pass a bare public hostname: no scheme, port, path, wildcard or IP. A domain covers its subdomains.
-3. A `pending` result holds `pending.operationId`. Run `social-tunnel domains retry <operation-id> --json` every few seconds until `state` is `applied`. Retry checks the same edit and never submits it twice.
+3. A `pending` result holds `pending.operationId`. Run `social-tunnel domains retry <operation-id> --json` every few seconds until `state` is `applied`. Retry checks the same edit and never submits it twice. Do not poll `list` instead: it only reads, and shows a finished edit as `unconfirmed` until `retry` sees it.
 4. Done when `state` is `applied` and `domains list` shows the new revision.
 
 Exit `10` with `conflict` means the revision changed or another edit is pending: list again and use the new revision. `recovery_required` needs the server administrator; stop and report it.
