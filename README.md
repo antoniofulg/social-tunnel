@@ -83,7 +83,7 @@ The full threat model is in [docs/security/threat-model.md](docs/security/threat
 
 ## Status
 
-**v0.2.** In daily use against one VPS with four agent environments.
+**v0.3.** In daily use against one VPS with four agent environments.
 
 | Piece | State |
 | --- | --- |

@@ -1,8 +1,40 @@
 # Multi-Mac failover verification
 
-Date: 2026-12-03. Code: PR #6, the fixes in PR #7, and the branch `fix/v030-remaining-gaps`.
+Date: 2026-12-03, updated 2026-12-04. Code: PRs #6, #7 and #8 (v0.3.0), and the branch `feat/v031-test-fixes` (v0.3.1).
 
-**Result: the code passes its automated tests. It is not ready to call done.** The cause of the stuck run is still unknown. Nothing was tested on a real server or with two real Macs.
+**Result: one Mac with the real server works. It is not ready to call done.** The cause of the stuck run is still unknown. Nothing was tested with two real Macs.
+
+## Real server, one Mac
+
+The server ran v0.3.0 in both rounds, with a version 1 setup and 12 domains. The Mac ran v0.3.0 on 3 Dec and v0.3.1 on 4 Dec.
+
+| Test | 3 Dec | 4 Dec |
+| --- | --- | --- |
+| `status` and `doctor` | Passed | Passed |
+| Instagram, Facebook, LinkedIn and Threads in the server's Chrome | Passed | Passed |
+| TikTok in the server's Chrome | Short page, no title. Same before the upgrade | Short page, no title |
+| A site off the list through the proxy | Refused with 403 | Refused with 403 |
+| Add and remove a domain | Passed after `domains retry` | Passed after `domains retry` |
+| Tunnel off: listed sites do not open | Passed, traffic not recorded | Passed, Chrome's network log recorded |
+| App restart | 11 s | 26 s until the server's Chrome confirmed the route |
+| Server services restart | 17 s | 15 s until the server's Chrome confirmed the route |
+| App replaced by `install-local.sh` | Refused by macOS | Accepted; about 25 s offline |
+
+The two restart columns may not measure the same end point.
+
+Tunnel off, 4 Dec: for five listed pages, Chrome's log shows no listed site reached or looked up outside the proxy. `example.com` went direct, so the log does record direct traffic. It covers page loads by a throwaway Chrome only. A packet capture was tried first and is not counted: it did not show `example.com` either.
+
+From 3 Dec 23:20 to 4 Dec 00:26 the supervisor did not restart on its own and no `cdp_timeout` was logged. The one failed health check came 6 s after the services restart test. This is too short to say the disconnections seen before the upgrade are gone.
+
+Chrome also contacts `accounts.meta.com` from Instagram and Facebook pages. It is not on the list, so it goes direct from the server's address. The list was not changed.
+
+## Fixed in v0.3.1
+
+| Problem | Cause | Fix |
+| --- | --- | --- |
+| macOS refused the replaced app (Launch Constraint Violation) | launchd kept the old app's identity | `install-local.sh` registers a loaded login start again |
+| A finished domain edit looked stuck | By design `list` only reads; the app retries 4 times while its Domains tab is open | The rule is unchanged. `list` now names the edit and the command to run |
+| Flaky "equal-revision file substitution" test | Its proof lasts 6.5 s and the test timeout was 10 s; not the 4500 ms limit | The proof is renewed before the last step. Added delays that made it fail now pass |
 
 ## Automated tests
 
@@ -72,7 +104,9 @@ Two fresh reviews found nothing of high severity. The first found two medium pro
 
 | Item | Reason |
 | --- | --- |
-| Tests 1 to 15: real join, failover, sleep, reboot | Need the release and a second Mac |
+| Tests 1 to 15: real join, failover, sleep, reboot | Need a second Mac and the server's version 2 setup |
+| Network, VPN or DNS change; hours of use | Would disturb a laptop in daily use, or need more time |
+| Going back to an older version | Steps written, never practiced |
 | Tests 16 to 18: half-broken Mac, crash recovery, role epoch | The owner chose no throwaway server |
 | A Mac that changes during a Chrome check | Needs Linux with Google Chrome |
 | Real SSH sessions ending (M5) | Needs a full Linux server |
@@ -82,4 +116,4 @@ Two fresh reviews found nothing of high severity. The first found two medium pro
 
 ## Undo
 
-Nothing was installed on the server or the Mac. To drop this work, close its pull request.
+v0.3.0 is on the server and v0.3.1 on the Mac. Saved copies and steps are on each machine.
