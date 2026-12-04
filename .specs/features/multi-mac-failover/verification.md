@@ -38,13 +38,17 @@ A second Mac joined by invite in monitor mode, then switched to active. Both Mac
 | --- | --- |
 | Join, and both Macs listed | Passed |
 | First Mac's app closed: the second takes over | Passed, 9 s |
-| Five listed pages while the second Mac routes | No listed site was reached directly. Four opened; TikTok gave its usual short page |
-| First Mac's app opened again: it routes again | Passed, 9 s |
-| `promote`, the other direction, both Macs off | Not tested |
-| A domain edit reaching the other Mac | Not tested |
+| `promote` the second Mac, then stop its tunnel: the first takes over | Passed, 22 s |
+| Both Macs off | Passed: listed pages did not open, nothing went direct, `example.com` opened |
+| A Mac comes back | Passed: the primary took the route back each time, within 2.5 min |
+| `promote` the first Mac back | Passed, 16 s |
+| Add and remove a domain on the first Mac | Passed: the second Mac saw each revision within seconds |
+| Five listed pages while the second Mac routes | No listed site was reached directly. TikTok gave its usual short page |
 | Sleep, a Mac that hangs, removing a Mac | Not tested |
 
-The first failover attempt is not counted: the check read every port but the first as direct, and the state reader failed.
+**Bug found and fixed in v0.3.1.** When macOS ended the app without its Quit menu (`osascript` quit, Activity Monitor, logout), the app left its tunnel running as an orphan. That tunnel kept carrying traffic, so the first failover attempt on the second Mac failed, and a later app took the orphan for an outside run it must not stop. A Mac whose app starts at login hid the bug, because launchd ends what the app leaves. Reproduced on the first Mac by opening the app from Finder. The app now stops its tunnel on exit.
+
+Two attempts are not counted: in one the check read every port but the first as direct; in the other the second Mac's tunnel was the orphan above.
 
 ## Fixed in v0.3.1
 
