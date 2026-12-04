@@ -55,8 +55,11 @@ export function Settings({ initialView = null }: { initialView?: View | null }) 
     (next: Snapshot) => {
       setRequested((view) => (view === "setup" && next.status ? "status" : view));
       // The setup the result was about is gone (a leave), or the check is too late to be about the join.
-      setJoined((old) => old && ((wasSetUp.current && next.trayState === "notSetUp") || (next.doctor?.startedAt ?? 0) > old.at + JOIN_RESULT_MS) ? null : old);
-      wasSetUp.current = next.status !== null;
+      const left = wasSetUp.current && next.trayState === "notSetUp";
+      setJoined((old) => old && (left || (next.doctor?.startedAt ?? 0) > old.at + JOIN_RESULT_MS) ? null : old);
+      // A status that could not be read says nothing.
+      if (next.status) wasSetUp.current = true;
+      else if (next.trayState === "notSetUp") wasSetUp.current = false;
     },
     [],
   );

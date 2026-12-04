@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { doctor, notSetUp, snapshot } from "../fixtures";
+import { doctor, notSetUp, snapshot, unreadable } from "../fixtures";
 import replies from "../../src-tauri/tests/fixtures/cli-replies.json";
 import { stopWords } from "../route";
 import { installIpc } from "../test-support";
@@ -252,11 +252,18 @@ describe("joining and monitor mode", () => {
     // Days later a failed check is not about the join.
     ipc.emit("snapshot", managed({ doctor: { ...doctor({ failAt: "egress", exit: 10 }), startedAt: Date.now() + 86_400_000 } }));
     expect(screen.queryByText(/^Joined/)).toBeNull();
-    // A leave.
-    ipc.emit("snapshot", managed({ doctor: null }));
-    ipc.emit("snapshot", notSetUp());
-    ipc.emit("settings-view", "setup");
-    expect(screen.queryByText(/^Joined/)).toBeNull();
+  });
+  it("[MM83] a leave ends the join result, also after a status that could not be read", async () => {
+    const ipc = await open(notSetUp(), { join_server: () => true }, "setup");
+    for (const between of [[], [unreadable()]]) {
+      fireEvent.change(screen.getByLabelText(/Paste the invite code/), { target: { value: "stj1.x" } });
+      await click("Join");
+      ipc.emit("snapshot", managed({ doctor: null }));
+      expect(screen.getByText("Joined. Every check passed.")).toBeTruthy();
+      for (const snap of [...between, notSetUp()]) ipc.emit("snapshot", snap);
+      ipc.emit("settings-view", "setup");
+      expect(screen.queryByText(/^Joined/)).toBeNull();
+    }
   });
   it("[MM78] a join that timed out shows its result only once the Mac turns out to be set up and was checked", async () => {
     const ipc = await open(notSetUp(), { join_server: () => Promise.reject({ code: "timed_out" }) }, "setup");
