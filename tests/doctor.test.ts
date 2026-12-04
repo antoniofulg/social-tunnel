@@ -568,7 +568,8 @@ test("[C110] a server_reachable or egress dial still pending at the timeout is t
     expect(result.hop(hop)).toMatchObject({ ok: false, skipped: false });
     expect(signals.map((s) => s?.aborted)).toEqual([true]);
   }
-});
+  // Two doctor runs that each wait out the 2 s timeout leave little of bun's default 5 s.
+}, 15_000);
 
 test("[C97] a forward request the connection never answers fails the forward hop with exit 10, not as a refusal", async () => {
   const drop = (ssh: TestServer) => ssh.clients.forEach((c) => (c as unknown as { _sock: { destroy(): void } })._sock.destroy());
