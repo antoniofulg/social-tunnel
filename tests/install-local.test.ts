@@ -37,8 +37,10 @@ function fixture() {
   return { root, bundle, home, dest };
 }
 
-const install = (home: string, bundle: string) =>
-  Bun.spawnSync(["/bin/sh", script], { env: { PATH: "/usr/bin:/bin", HOME: home, SOCIAL_TUNNEL_BUNDLE: bundle } });
+// Every run names a launchctl, so a broken guard can never reach this Mac's real login job.
+const install = (home: string, bundle: string, launchctl = "/usr/bin/false") =>
+  Bun.spawnSync(["/bin/sh", script], {
+    env: { PATH: "/usr/bin:/bin", HOME: home, SOCIAL_TUNNEL_BUNDLE: bundle, SOCIAL_TUNNEL_LAUNCHCTL: launchctl } });
 
 async function waitReady(stdout: ReadableStream<Uint8Array>) {
   const reader = stdout.getReader();
@@ -143,8 +145,7 @@ esac
   const uid = process.getuid!();
   return { plist, job: `gui/${uid}/${label}`, domain: `gui/${uid}`,
     calls: () => { try { return readFileSync(log, "utf8").trim().split("\n"); } catch { return []; } },
-    run: (bundle: string) => Bun.spawnSync(["/bin/sh", script], {
-      env: { PATH: "/usr/bin:/bin", HOME: home, SOCIAL_TUNNEL_BUNDLE: bundle, SOCIAL_TUNNEL_LAUNCHCTL: tool } }) };
+    run: (bundle: string) => install(home, bundle, tool) };
 }
 
 test("[tray-app C80] a loaded login start is registered again after the swap, once launchd has dropped it", () => {
@@ -168,6 +169,18 @@ test("[tray-app C80] a login start that is not loaded is left alone", () => {
     const login = loginStart(root, home, { loaded: false });
     expect(login.run(bundle).exitCode).toBe(0);
     expect(login.calls()).toEqual([`print ${login.job}`]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("[tray-app C80] without a login file launchctl is never called", () => {
+  const { root, bundle, home } = fixture();
+  try {
+    const login = loginStart(root, home, { loaded: true });
+    rmSync(login.plist);
+    expect(login.run(bundle).exitCode).toBe(0);
+    expect(login.calls()).toEqual([]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -101,7 +101,7 @@ The full threat model is in [docs/security/threat-model.md](docs/security/threat
 
 Download the `Social-Tunnel-<version>-macos-arm64.zip` from the [latest release](https://github.com/antoniofulg/social-tunnel/releases/latest), unzip it, and move **Social Tunnel.app** to `~/Applications`. The build is not signed: on first launch, right-click the app and choose **Open**. Turn on **Open at Login** in the menu bar menu.
 
-**To update:** quit Social Tunnel, replace the app in `~/Applications`, then, if **Open at Login** is on, register it again. This also opens the app. Without it, macOS refuses the replaced app until you log in again ("Launch Constraint Violation").
+**To update:** quit Social Tunnel, replace the app in `~/Applications`, then, if **Open at Login** is on, register it again. This also opens the app. Without it, macOS refuses the replaced app until you log in again ("Launch Constraint Violation"). If the second command fails, wait a few seconds and run it again.
 
 ```sh
 launchctl bootout gui/$(id -u)/tech.antoniofulg.social-tunnel.tray
