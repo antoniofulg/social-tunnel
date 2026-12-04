@@ -4,11 +4,10 @@ import { Button } from "./Button";
 import { deviceErrorText } from "./device-errors";
 
 /** Joins a server another Mac already uses. The keys are made by the CLI, on this Mac. */
-export function JoinForm({ onJoined }: { onJoined: (checked: boolean) => void }) {
+export function JoinForm({ result, onJoined }: { result: string; onJoined: (checked: boolean | null) => void }) {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [joined, setJoined] = useState<boolean | null>(null);
 
   function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -18,7 +17,11 @@ export function JoinForm({ onJoined }: { onJoined: (checked: boolean) => void })
     setBusy(true);
     setError(null);
     joinServer(text)
-      .then((checked) => { setCode(""); setJoined(checked); onJoined(checked); }, (reason) => setError(deviceErrorText(reason)))
+      .then((checked) => { setCode(""); onJoined(checked); }, (reason) => {
+        setError(deviceErrorText(reason));
+        // It may have worked all the same; a later check tells.
+        if (reason?.code === "timed_out") onJoined(null);
+      })
       .finally(() => setBusy(false));
   }
 
@@ -35,9 +38,7 @@ export function JoinForm({ onJoined }: { onJoined: (checked: boolean) => void })
       </div>
       {error && <p id="join-error" role="alert" className="m-0 text-xs text-down">{error}</p>}
       <p role="status" className="m-0 text-xs text-text-2">
-        {busy ? "Creating keys on this Mac and checking every hop…"
-          : joined === true ? "Joined. Every check passed."
-          : joined === false ? "Joined, but a check failed. See the Status tab." : ""}
+        {busy ? "Creating keys on this Mac and checking every hop…" : result}
       </p>
     </form>
   );

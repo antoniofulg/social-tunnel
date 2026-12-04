@@ -28,16 +28,17 @@ interface Props {
   snapshot: Snapshot | null;
   busy: boolean;
   onCheck: () => void;
-  onJoined: (checked: boolean) => void;
+  joinResult: string;
+  onJoined: (checked: boolean | null) => void;
 }
 
-export function SetUp({ snapshot, busy, onCheck, onJoined }: Props) {
+export function SetUp({ snapshot, busy, onCheck, joinResult, onJoined }: Props) {
   const configPath = snapshot?.configPath ?? null;
   const failed = snapshot?.doctor ? failedHop(snapshot.doctor) : undefined;
   return (
     <div>
       <h2 className="m-0 text-[15px] font-semibold">Set Up</h2>
-      <JoinForm onJoined={onJoined} />
+      <JoinForm result={joinResult} onJoined={onJoined} />
       <h3 className="mt-4 mb-0 text-[13px] font-semibold">Or set up a new server</h3>
       <ol className="mt-3.5 mb-0 grid list-none gap-3.5 p-0">
         <Step title="1. Create a dedicated key on this Mac">

@@ -19,13 +19,22 @@ function viewFromHash(): View | null {
   return isView(name) ? name : null;
 }
 
+/** The latest check after the join decides; until there is one, the join's own checks do. */
+function joinResultText(joined: { checked: boolean | null; at: number } | null, snapshot: Snapshot | null): string {
+  if (!joined) return "";
+  const later = snapshot?.doctor && snapshot.doctor.startedAt >= joined.at ? snapshot.doctor.exit === 0 : null;
+  const passed = joined.checked === null ? (snapshot?.status ? later : null) : (later ?? joined.checked);
+  return passed === null ? "" : passed ? "Joined. Every check passed." : "Joined, but a check failed. See the Status tab.";
+}
+
 const allWords = (word: Word): Word[] => STOP_NAMES.map(() => word);
 
 export function Settings({ initialView = null }: { initialView?: View | null }) {
   const [requested, setRequested] = useState<View | null>(() => initialView ?? viewFromHash());
   const [pending, setPending] = useState(false);
   // Joining ends the Set Up view before its result arrives, so the result is kept here.
-  const [joined, setJoined] = useState<boolean | null>(null);
+  // `checked` is null for a join that timed out: whether it worked is not known yet.
+  const [joined, setJoined] = useState<{ checked: boolean | null; at: number } | null>(null);
 
   // Kept above the tabs: a new invite code cannot be shown twice, so no tab change may drop it.
   const [adding, setAdding] = useState<number | null>(null);
@@ -55,6 +64,8 @@ export function Settings({ initialView = null }: { initialView?: View | null }) 
       .finally(() => setPending(false));
   }
 
+  const joinResult = joinResultText(joined, snapshot);
+
   const surface = snapshot?.reduceTransparency ? "solid" : "glass";
 
   const words = snapshot === null || busy ? allWords("Checking…") : stopWords(snapshot.doctor, snapshot.statusUnreadable);
@@ -64,15 +75,11 @@ export function Settings({ initialView = null }: { initialView?: View | null }) 
 
   return (
     <div className={setup ? "surface h-screen overflow-y-auto overscroll-none px-[22px] py-4" : "surface flex h-screen flex-col"} data-surface={surface}>
-      {setup ? <SetUp snapshot={snapshot} busy={busy} onCheck={onCheck} onJoined={setJoined} /> : (
+      {setup ? <SetUp snapshot={snapshot} busy={busy} onCheck={onCheck} joinResult={joinResult} onJoined={(checked) => setJoined({ checked, at: Date.now() })} /> : (
         <>
           <header className="border-b-[.5px] border-hairline px-[22px] pt-3 pb-3">
             <RouteStrip words={words} />
-            {joined !== null && (
-              <p role="status" className="m-0 mt-2.5 text-center text-xs font-medium">
-                {joined ? "Joined. Every check passed." : "Joined, but a check failed. See the Status tab."}
-              </p>
-            )}
+            {joinResult && <p role="status" className="m-0 mt-2.5 text-center text-xs font-medium">{joinResult}</p>}
             <p className="m-0 mt-2.5 h-4 text-center text-xs text-text-2">{allOk && "All checks OK."}</p>
           </header>
           <div className="flex justify-center px-[22px] py-3">

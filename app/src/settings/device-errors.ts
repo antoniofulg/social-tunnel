@@ -13,7 +13,7 @@ const ERRORS: Record<string, string> = {
   unavailable: "The server did not answer. Check the connection and try again.",
   host_key_mismatch: "The server's key is not the one in the code. Do not continue.",
   already_configured: "This Mac is already set up. To join again, run `social-tunnel leave` first.",
-  unsafe_directory: "The setup folder on this Mac is not private enough to use.",
+  unsafe_directory: "The setup folder on this Mac cannot be used. If an earlier join did not finish, use its code again. Otherwise run `social-tunnel leave`, then join again.",
   running: "Another join is running on this Mac. Wait for it to finish.",
   not_applied: "Saved, but the running tunnel has not switched yet.",
   config_invalid: "The settings file on this Mac has a mistake. See the Status tab.",
