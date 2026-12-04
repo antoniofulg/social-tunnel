@@ -42,6 +42,7 @@ fn checkmark(open_at_login: bool) -> bool {
             now: 0,
             checking: false,
             open_at_login,
+            fleet: None,
         },
     );
     model.menu.iter().find_map(|entry| match entry {

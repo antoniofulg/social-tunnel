@@ -1,0 +1,254 @@
+{
+  "invite": {
+    "exit": 0,
+    "body": {
+      "ok": true,
+      "command": "devices",
+      "action": "invite",
+      "code": "stj1.ab-_",
+      "joinCommand": "SOCIAL_TUNNEL_JOIN_CODE=stj1.ab-_ social-tunnel join",
+      "invite": {
+        "id": "i-00000000000000aa",
+        "name": "MacBook",
+        "role": "fallback",
+        "slot": "home-b",
+        "port": 8889,
+        "expiresAt": "2027-01-01T00:00:00.000Z"
+      }
+    }
+  },
+  "list-invited": {
+    "exit": 0,
+    "body": {
+      "ok": true,
+      "command": "devices",
+      "action": "list",
+      "devices": [
+        {
+          "id": "d-00000000000000aa",
+          "name": "Mac 1",
+          "slot": "home-a",
+          "port": 8888,
+          "priority": 1,
+          "role": "primary",
+          "state": "offline",
+          "lastHeartbeat": null,
+          "lastProof": null,
+          "self": true
+        }
+      ],
+      "invites": [
+        {
+          "id": "i-00000000000000aa",
+          "name": "MacBook",
+          "role": "fallback",
+          "slot": "home-b",
+          "expiresAt": "2027-01-01T00:00:00.000Z"
+        }
+      ],
+      "activeDevice": null,
+      "activeProven": false,
+      "route": {
+        "state": "applied",
+        "ports": [
+          8888,
+          8889
+        ]
+      },
+      "domains": {
+        "revision": 4,
+        "count": 2
+      },
+      "freeSlots": 0
+    }
+  },
+  "join": {
+    "exit": 0,
+    "body": {
+      "ok": true,
+      "command": "join",
+      "configPath": "/c",
+      "joined": true,
+      "device": {
+        "id": "d-00000000000000bb",
+        "name": "MacBook",
+        "slot": "home-b",
+        "role": "fallback",
+        "port": 8889
+      },
+      "mode": "active",
+      "domains": 2,
+      "revision": 4
+    }
+  },
+  "list": {
+    "exit": 0,
+    "body": {
+      "ok": true,
+      "command": "devices",
+      "action": "list",
+      "devices": [
+        {
+          "id": "d-00000000000000aa",
+          "name": "Mac 1",
+          "slot": "home-a",
+          "port": 8888,
+          "priority": 1,
+          "role": "primary",
+          "state": "offline",
+          "lastHeartbeat": null,
+          "lastProof": null,
+          "self": true
+        },
+        {
+          "id": "d-00000000000000bb",
+          "name": "MacBook",
+          "slot": "home-b",
+          "port": 8889,
+          "priority": 2,
+          "role": "fallback",
+          "state": "offline",
+          "lastHeartbeat": null,
+          "lastProof": null,
+          "self": false
+        }
+      ],
+      "invites": [],
+      "activeDevice": null,
+      "activeProven": false,
+      "route": {
+        "state": "applied",
+        "ports": [
+          8888,
+          8889
+        ]
+      },
+      "domains": {
+        "revision": 4,
+        "count": 2
+      },
+      "freeSlots": 0
+    }
+  },
+  "promote": {
+    "exit": 0,
+    "body": {
+      "ok": true,
+      "command": "devices",
+      "action": "promote",
+      "devices": [
+        {
+          "id": "d-00000000000000bb",
+          "name": "MacBook",
+          "slot": "home-b",
+          "port": 8889,
+          "priority": 1,
+          "role": "primary",
+          "state": "offline",
+          "lastHeartbeat": null,
+          "lastProof": null,
+          "self": false
+        },
+        {
+          "id": "d-00000000000000aa",
+          "name": "Mac 1",
+          "slot": "home-a",
+          "port": 8888,
+          "priority": 2,
+          "role": "fallback",
+          "state": "offline",
+          "lastHeartbeat": null,
+          "lastProof": null,
+          "self": true
+        }
+      ],
+      "invites": [],
+      "activeDevice": null,
+      "activeProven": false,
+      "route": {
+        "state": "pending",
+        "ports": [
+          8888,
+          8889
+        ]
+      },
+      "domains": {
+        "revision": 4,
+        "count": 2
+      },
+      "freeSlots": 0
+    }
+  },
+  "revoke": {
+    "exit": 0,
+    "body": {
+      "ok": true,
+      "command": "devices",
+      "action": "revoke",
+      "devices": [
+        {
+          "id": "d-00000000000000aa",
+          "name": "Mac 1",
+          "slot": "home-a",
+          "port": 8888,
+          "priority": 1,
+          "role": "primary",
+          "state": "offline",
+          "lastHeartbeat": null,
+          "lastProof": null,
+          "self": true
+        }
+      ],
+      "invites": [],
+      "activeDevice": null,
+      "activeProven": false,
+      "route": {
+        "state": "applied",
+        "ports": [
+          8888,
+          8889
+        ]
+      },
+      "domains": {
+        "revision": 4,
+        "count": 2
+      },
+      "freeSlots": 1
+    }
+  },
+  "revoke-unknown": {
+    "exit": 2,
+    "body": {
+      "ok": false,
+      "command": "devices",
+      "action": "revoke",
+      "error": {
+        "code": "unknown_device",
+        "message": "No enrolled Mac has that id."
+      }
+    }
+  },
+  "mode": {
+    "exit": 0,
+    "body": {
+      "ok": true,
+      "command": "mode",
+      "configPath": "/c",
+      "mode": "monitor",
+      "applied": true,
+      "running": false
+    }
+  },
+  "join-used": {
+    "exit": 2,
+    "body": {
+      "ok": false,
+      "command": "join",
+      "configPath": "/c",
+      "error": {
+        "code": "invite_invalid",
+        "message": "The server did not accept this invite. It may be expired or already used; make a new one."
+      }
+    }
+  }
+}

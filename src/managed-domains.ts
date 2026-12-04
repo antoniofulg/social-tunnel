@@ -50,3 +50,12 @@ export function parseManagedDomainSnapshot(revision: unknown, entries: unknown):
   };
   return { ok: true, snapshot: Object.freeze({ [validated]: true as const, revision, domains, allows }) };
 }
+
+// A revision as it crosses the wire: the list must already be in canonical order.
+export function parseDomainRevision(value: unknown): ManagedDomainSnapshot | null {
+  const o = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+  const domains = o?.domains;
+  if (!o || !Array.isArray(domains)) return null;
+  const parsed = parseManagedDomainSnapshot(o.revision, domains);
+  return parsed.ok && parsed.snapshot.domains.every((host, i) => host === domains[i]) ? parsed.snapshot : null;
+}

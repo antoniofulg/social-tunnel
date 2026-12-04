@@ -7,11 +7,13 @@ import { dirname } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { openDomainAuthority } from "./domain-authority";
+import { fileKeyFiles, fileRegistryStore } from "./device-files";
+import { openDeviceRegistry, type DeviceRegistry } from "./device-registry";
 import { DIRECT_WITNESS_MAPPING } from "./domain-direct-witness";
-import { ADMIN_SOCKET, CHROME, JOURNAL, POLICY, PROFILE, ROOT, SETPRIV, SSH_LAUNCH, SSH_RUN, SSH_SNAPSHOT, STAGING,
-  dropped, exact, guardedPlatform, guardedSshd, inspectBindHooks, inspectLegacyPolicy, installedPins, loadManifest, policyScope, proc,
-  readManifestText, readSshConfig, roleDirectory,
-  type Epoch, type Manifest } from "./domain-linux-platform";
+import { ADMIN_SOCKET, CHROME, JOURNAL, KEYS, POLICY, PROFILE, ROOT, SETPRIV, SSH_LAUNCH, SSH_RUN, SSH_SNAPSHOT, STAGING,
+  dropped, exact, guardedPlatform, guardedSshd, inspectBindHooks, inspectLegacyPolicy, installedPins, manifestConflicts, keyPrefix, loadManifest, parseManifest, policyScope, proc,
+  readManifestText, readNextManifestText, readSshConfig, roleDirectory,
+  type Account, type Epoch, type Manifest, type ManifestSlot } from "./domain-linux-platform";
 import { createDomainRecovery, OBSERVER_RESTART_EXIT, type ChromeObserverFailure } from "./domain-recovery";
 import { DOMAIN_POLICY_FILE, fileDomainPolicySink, hashBytes, protectedDirectory, renderDomainPolicy, syncDirectory } from "../src/domain-policy";
 import { domainUInt, operationIdFormat } from "../src/domain-wire";
@@ -73,7 +75,7 @@ function createSynced(path: string, data: string | Buffer, mode: number) {
 }
 
 function lifecycle(m: Manifest) {
-  const binding = hashBytes(JSON.stringify(m));
+  const { binding } = m;
   return {
     read() {
       const o = exact(JSON.parse(safeSmall(MARKER, 192)), "version binding stage");
@@ -143,6 +145,33 @@ function repin() {
   } finally { unlock(); }
 }
 
+// Root-local, services stopped: grow an installed single-Mac server to several slots. Reads the reviewed
+// enrollment-next.json; refuses unless it only adds slots and accounts to what is enrolled.
+function adoptSlots(checkOnly = false) {
+  // The check changes nothing, so it also runs beside the live service.
+  const unlock = checkOnly ? () => {} : locked();
+  try {
+    const before = loadManifest();
+    const text = readNextManifestText();
+    const after = parseManifest(text);
+    const conflicts = manifestConflicts(before, after);
+    if (conflicts.length > 0) throw new Error(`the new manifest changes enrolled identities: ${conflicts.join(", ")}`);
+    if (checkOnly) return console.log("enrollment-next.json only adds slots and accounts");
+    const read = () => { try { return lifecycle(before).read(); } catch { return lifecycle(after).read(); } };
+    const stage = lstatSync(MARKER, { throwIfNoEntry: false }) ? read() : null;
+    const temp = `${ROOT}/.enrollment-${randomBytes(16).toString("hex")}`;
+    try {
+      createSynced(temp, text, 0o600);
+      // The marker binds the manifest. It moves first: a crash between the two is caught at the next
+      // start and repaired by running this command again.
+      if (stage) lifecycle(after).write(stage);
+      renameSync(temp, `${ROOT}/enrollment.json`);
+      syncDirectory(ROOT);
+    } finally { rmSync(temp, { force: true }); }
+    console.log(`home slots: ${after.slots.map((s) => `${s.slot}:${s.port}`).join(" ")}`);
+  } finally { unlock(); }
+}
+
 function launchChrome(m: Manifest) {
   for (const pid of readdirSync("/proc")) {
     if (/^[1-9]\d*$/.test(pid) && proc(pid)?.uid === m.profile.uid) throw new Error("Chrome UID already in use");
@@ -156,12 +185,74 @@ function launchChrome(m: Manifest) {
   });
 }
 
-function binding(authority: Authority, m: Manifest, epoch: Epoch, role: "editor" | "proxy") {
-  const who = role === "editor" ? epoch.editor : epoch.receipt;
-  const scope = { enrollment: m.enrollment, epoch: epoch.epoch };
-  return authority.bind({ directory: roleDirectory(who.user), group: who.gid,
-    identity: role === "editor" ? { role, ...scope } : { role, ...scope, generation: epoch.generation } });
+export function roleBindings(m: Manifest, epoch: Epoch, role: "editor" | "proxy") {
+  return epoch.roles.map((roles, i) => {
+    const who = role === "editor" ? roles.editor : roles.receipt;
+    const scope = { enrollment: m.enrollment, epoch: epoch.epoch, slot: m.slots[i]!.slot };
+    return { directory: roleDirectory(who.user), group: who.gid,
+      identity: role === "editor" ? { role, ...scope } : { role, ...scope, generation: epoch.generation } };
+  });
 }
+
+// A forward whose listener is up but whose Mac has stopped answering keeps Chrome waiting on a dead
+// proxy, because only a refused connection makes Chrome move to the next one. End it once another Mac
+// can carry the route. With no other Mac the session is left for SSH keepalive to judge.
+// A Mac that answers but not for the current list is as bad for Chrome. It gets longer, to catch up.
+export const EVICT_AFTER_MS = 12_000;
+export const EVICT_STALE_AFTER_MS = 24_000;
+export const HOLD_OUT_MS = 60_000;
+const HOLD_OUT_MAX_MS = 5 * 60_000;
+const AWAY_MS = 30_000;
+// Long enough for every new forward to be asked at least twice.
+const SETTLE_MS = 10_000;
+// A dead session says nothing about the next one, so a silent one is only ended, once in five minutes. A Mac that comes
+// back broken, or answers with an old list, is held out for a while, longer each time, so the healthy Mac
+// carries the route. Being healthy clears its record, and it is never held out alone.
+export function createForwardEviction(now = () => performance.now()) {
+  const bad = new Map<string, { silent: number | null; stale: number | null; until: number; strikes: number; generation: number; seen: number }>();
+  // Outlives the record: one healthy moment must not earn a flapping Mac a free pass every time.
+  const spared = new Map<string, number>();
+  const forwards = new Map<string, { generation: number; at: number }>();
+  const out = (slot: string) => now() < (bad.get(slot)?.until ?? -Infinity);
+  return {
+    heldOut: out,
+    // A new Mac in this slot starts clean.
+    forget: (slot: string) => { bad.delete(slot); spared.delete(slot); },
+    judge(slots: readonly { slot: string; held: boolean; generation?: number; responsive: boolean; healthy: boolean }[]): string[] {
+      return slots.flatMap(({ slot, held, generation = 0, responsive, healthy }) => {
+        if (!held) forwards.delete(slot);
+        else if (forwards.get(slot)?.generation !== generation) forwards.set(slot, { generation, at: now() });
+        const was = bad.get(slot);
+        const backup = slots.some((other) => other.slot !== slot && other.held && other.responsive && other.healthy);
+        if (out(slot)) {
+          if (!backup) was!.until = -Infinity;
+          return [];
+        }
+        if (held && responsive && healthy) { bad.delete(slot); return []; }
+        if (!held) {
+          // A quick reconnect does not start the wait over. A longer absence does.
+          if (was) { was.silent = null; if (now() - was.seen > AWAY_MS) was.stale = null; }
+          return [];
+        }
+        // The wait counts only while another Mac could take over: after a shared outage the first one back
+        // must not cost the others their place.
+        const silent = was?.generation === generation ? was.silent : null;
+        const entry = { silent: responsive ? null : backup ? silent ?? now() : now(), stale: backup ? was?.stale ?? now() : now(), until: was?.until ?? -Infinity, strikes: was?.strikes ?? 0, generation, seen: now() };
+        bad.set(slot, entry);
+        const due = (entry.silent !== null && now() - entry.silent >= EVICT_AFTER_MS) || now() - entry.stale >= EVICT_STALE_AFTER_MS;
+        if (!due || !backup || now() - forwards.get(slot)!.at < SETTLE_MS) return [];
+        const spare = !responsive && entry.strikes === 0 && now() - (spared.get(slot) ?? -Infinity) > HOLD_OUT_MAX_MS;
+        if (spare) spared.set(slot, now());
+        bad.set(slot, { silent: null, stale: null, until: spare ? -Infinity : now() + Math.min(HOLD_OUT_MAX_MS, HOLD_OUT_MS * 2 ** entry.strikes),
+          strikes: entry.strikes + (spare ? 0 : 1), generation, seen: now() });
+        return [slot];
+      });
+    },
+  };
+}
+
+const bindRole = (authority: Authority, m: Manifest, epoch: Epoch, role: "editor" | "proxy") =>
+  Promise.all(roleBindings(m, epoch, role).map((binding) => authority.bind(binding)));
 
 function serialLoop(work: () => Promise<unknown>, delay: number, fail: (e: unknown) => void) {
   const signal = new AbortController();
@@ -231,6 +322,26 @@ async function serveSshd(m: Manifest) {
       process.off("SIGTERM", signal);
     }
   }
+}
+
+const slotAccounts = (m: Manifest, slot: string): Account[] => {
+  const i = m.slots.findIndex((s) => s.slot === slot);
+  return i < 0 ? [] : [m.slots[i]!.forward, ...m.epochs.flatMap((e) => [e.roles[i]!.editor, e.roles[i]!.receipt])];
+};
+
+function deviceRegistry(m: Manifest, platform: { evict(accounts: readonly Account[]): void }, forget: (slot: string) => void): DeviceRegistry {
+  const keys = fileKeyFiles(KEYS, m.slots.map(({ slot, forward, port }: ManifestSlot, i) => ({
+    slot, forward: { user: forward.user, prefix: keyPrefix(port) },
+    epochs: m.epochs.map((e) => ({ epoch: e.epoch, editor: e.roles[i]!.editor.user, proxy: e.roles[i]!.receipt.user })),
+  })), m.join?.user ?? null);
+  return openDeviceRegistry({
+    enrollment: m.enrollment, inviteUser: m.join?.user ?? null, keys, store: fileRegistryStore(JOURNAL),
+    slots: m.slots.map(({ slot, port, forward }, i) => ({ slot, port, users(epoch) {
+      const roles = m.epochs.find((e) => e.epoch === epoch)?.roles[i];
+      return roles ? { tunnel: forward.user, editor: roles.editor.user, proxy: roles.receipt.user } : null;
+    } })),
+    evict: (slot) => { forget(slot); platform.evict(slotAccounts(m, slot)); },
+  });
 }
 
 function control(dispatch: (request: unknown) => Promise<unknown>) {
@@ -334,20 +445,37 @@ async function serve(m: Manifest, platform: ReturnType<typeof guardedPlatform>) 
       if (prior !== null) { prior = null; ownership++; }
       return null;
     };
+    // The browser and policy this supervisor owns, or null. Everything else is judged on top of it.
+    const ownBrowser = () => {
+      if (stopping || performance.now() >= guardUntil || !browser.pid || browser.exitCode !== null || browser.signalCode !== null) return null;
+      const p = proc(browser.pid, true);
+      if (p?.uid !== m.profile.uid || (p.exe !== undefined && p.exe !== CHROME) || !p.noNewPrivs || !p.start) return null;
+      const profile = lstatSync(PROFILE);
+      if (!profile.isDirectory() || `${profile.dev}:${profile.ino}` !== platform.profileIdentity || profile.uid !== m.profile.uid ||
+          profile.gid !== m.profile.gid || (profile.mode & 0o777) !== 0o700 || fileIdentity() !== policyIdentity) {
+        stop(new Error("protected Chrome resources changed"));
+        return null;
+      }
+      policyScope();
+      return p.start;
+    };
+    const fleet = m.slots.length > 1;
+    const eviction = createForwardEviction();
+    const forwards = m.slots.map((slot) => ({ slot, generation: 0, prior: null as string | null }));
+    const ownForward = (entry: (typeof forwards)[number]) => {
+      let next: string | null = null;
+      try { next = ownBrowser() === null || eviction.heldOut(entry.slot.slot) ? null : platform.forwardIdentity(entry.slot); } catch (e) { stop(e); }
+      if (next !== entry.prior) { entry.prior = next; entry.generation++; }
+      return next === null ? null : entry.generation;
+    };
+    // With one Mac, its forward is part of the ownership. With several, one Mac that keeps reconnecting must
+    // not cancel the others' proof: the authority ties each proof to the forward that carried it instead.
     const own = () => {
       try {
-        if (stopping || performance.now() >= guardUntil || !browser.pid || browser.exitCode !== null || browser.signalCode !== null) return lose();
-        const p = proc(browser.pid, true);
-        if (p?.uid !== m.profile.uid || (p.exe !== undefined && p.exe !== CHROME) || !p.noNewPrivs || !p.start) return lose();
-        const profile = lstatSync(PROFILE);
-        if (!profile.isDirectory() || `${profile.dev}:${profile.ino}` !== platform.profileIdentity || profile.uid !== m.profile.uid ||
-            profile.gid !== m.profile.gid || (profile.mode & 0o777) !== 0o700 || fileIdentity() !== policyIdentity) {
-          stop(new Error("protected Chrome resources changed"));
-          return null;
-        }
-        policyScope();
-        const forward = platform.forwardIdentity();
-        const next = forward ? `${p.start}:${forward}` : null;
+        const start = ownBrowser();
+        if (start === null) return lose();
+        const held = forwards.map(({ slot }) => platform.forwardIdentity(slot));
+        const next = held.some((identity) => identity !== null) ? `${start}:${fleet ? "any" : held[0]}` : null;
         if (next !== prior) { prior = next; ownership++; }
         return next === null ? null : ownership;
       } catch (e) { stop(e); return null; }
@@ -356,9 +484,11 @@ async function serve(m: Manifest, platform: ReturnType<typeof guardedPlatform>) 
       generation, input, output, ownership: own, directWitness: { ...m.witness, mapping: DIRECT_WITNESS_MAPPING },
       onObserverFailure: observerFailed,
     }] as const;
+    const registry = deviceRegistry(m, platform, eviction.forget);
     const a = authority = openDomainAuthority({ enrollment: m.enrollment, journalDir: JOURNAL, proxyPort: m.proxyPort, policy,
       forward: { epoch: m.baseline.epoch, generation: m.baseline.proxyGeneration },
       browserRoster: () => ({ version: 0, browsers }), forwardOwnership: own,
+      slots: forwards.map((entry) => ({ slot: entry.slot.slot, port: entry.slot.port, ownership: () => ownForward(entry) })), devices: registry,
     });
     if (exists) {
       a.open();
@@ -376,11 +506,32 @@ async function serve(m: Manifest, platform: ReturnType<typeof guardedPlatform>) 
     const bindReceipt = async (epoch: Epoch) => {
       if (receipt === epoch) return;
       if (receipt) throw new Error("previous receipt ingress not retired");
-      platform.requireRole(epoch.receipt);
-      await binding(a, m, epoch, "proxy");
+      if (!fleet) platform.requireRole(epoch.roles[0]!.receipt);
+      await bindRole(a, m, epoch, "proxy");
       receipt = epoch;
     };
-    const refresh = () => refreshing ??= a.refreshRuntime().finally(() => { refreshing = undefined; });
+    // Several Macs: a Mac in monitor mode must see its peers even while no Mac is routing, and a new Mac
+    // must be able to join then. Edits still need live proof, which the authority checks per request.
+    let editorProven = false;
+    const bindEditor = async (epoch: Epoch) => {
+      if (editor === epoch) return;
+      if (!fleet) platform.requireRole(epoch.roles[0]!.editor);
+      await bindRole(a, m, epoch, "editor");
+      if (m.join) {
+        await a.bind({ directory: roleDirectory(m.join.user), group: m.join.gid,
+          identity: { role: "joiner", enrollment: m.enrollment, epoch: epoch.epoch } });
+      }
+      editor = epoch;
+    };
+    const judge = () => {
+      if (!fleet || stopping) return;
+      for (const slot of eviction.judge(forwards.map((entry) => ({ slot: entry.slot.slot, held: ownForward(entry) !== null, generation: entry.generation,
+        responsive: a.slotStateLocal(entry.slot.slot).responsive, healthy: a.slotHealthyLocal(entry.slot.slot) })))) {
+        console.error(`Ending a home forward that cannot carry the route: ${slot}`);
+        platform.evict([m.slots.find((s) => s.slot === slot)!.forward]);
+      }
+    };
+    const refresh = () => refreshing ??= a.refreshRuntime(judge).finally(() => { refreshing = undefined; });
     const observe = () => observing ??= (async () => {
       lastObserveAttempt = performance.now();
       const result = await a.observe();
@@ -389,11 +540,8 @@ async function serve(m: Manifest, platform: ReturnType<typeof guardedPlatform>) 
       if (!view?.ok || !view.value.editingEnabled || view.value.recovery) return false;
       const epoch = m.epochs.find((entry) => entry.epoch === view.value.epoch && entry.generation === view.value.proxyGeneration);
       if (!epoch || receipt !== epoch) throw new Error("proved epoch missing protected roles");
-      if (editor !== epoch) {
-        platform.requireRole(epoch.editor);
-        await binding(a, m, epoch, "editor");
-        editor = epoch;
-      }
+      await bindEditor(epoch);
+      editorProven = true;
       lastProofRevision = view.value.lastProven.policy.revision;
       lastProofAt = performance.now();
       return true;
@@ -406,6 +554,7 @@ async function serve(m: Manifest, platform: ReturnType<typeof guardedPlatform>) 
         const epoch = m.epochs.find((e) => e.epoch === v.value.epoch && e.generation === v.value.proxyGeneration);
         if (!epoch) throw new Error("current journal scope not provisioned");
         await bindReceipt(epoch);
+        if (fleet && v.value.editingEnabled) await bindEditor(epoch);
       }
     }
     async function admin(raw: unknown) {
@@ -428,18 +577,31 @@ async function serve(m: Manifest, platform: ReturnType<typeof guardedPlatform>) 
           return error("not_ready");
         }
         marker.write("complete");
+        if (fleet) await bindEditor(m.epochs[0]!);
         return success({ staged: false });
       }
+      if (exact(raw, "op")?.op === "devices") {
+        const live = a.fleetLocal();
+        return live ? success(registry.view(live)) : error("not_ready");
+      }
+      const revoke = exact(raw, "op device");
+      if (revoke?.op === "revoke") return registry.revoke(revoke.device);
       const disable = dispatchLocalDisable(raw, a);
       if (disable) {
         const disabled = await disable;
-        if (disabled.ok) { receipt = editor = prepared = undefined; lastProofAt = -Infinity; }
+        if (disabled.ok) { receipt = editor = prepared = undefined; editorProven = false; lastProofAt = -Infinity; }
         return disabled;
       }
       const prepare = exact(raw, "op epoch");
       if (prepare?.op === "prepare" && domainUInt(prepare.epoch)) {
         const epoch = m.epochs.find((e) => e.epoch === prepare.epoch);
-        if (!epoch || !a.prepareRecovery(epoch)) return error("not_ready");
+        if (!epoch) return error("not_ready");
+        // Recovery needs a Mac that can answer under the new epoch. Pairing installs keys for one epoch only.
+        if (fleet && !epoch.roles.some(({ receipt: who }) => { try { platform.requireRole(who); return true; } catch { return false; } })) {
+          console.error(`Epoch ${epoch.epoch} has no receipt key for any home Mac: install one first`);
+          return error("not_ready");
+        }
+        if (!a.prepareRecovery(epoch)) return error("not_ready");
         await bindReceipt(epoch);
         prepared = epoch;
         return success({ epoch: epoch.epoch, proxyGeneration: epoch.generation });
@@ -475,8 +637,12 @@ async function serve(m: Manifest, platform: ReturnType<typeof guardedPlatform>) 
       own();
     }, GUARD_MS, stop));
     loops.push(serialLoop(async () => {
-      if (own() !== null && receipt) await refresh();
+      if (own() !== null && receipt) await refresh(); else judge();
       if (stopping) return;
+      registry.expire();
+      // No process may hold an unclaimed slot's account, including a session admitted just before a revoke.
+      if (fleet) for (const slot of registry.unclaimed()) platform.evict(slotAccounts(m, slot));
+      if (fleet && !currentAdmin) a.reconcileRoute(registry.desiredPorts());
       const owner = own();
       const reason = recover(currentAdmin ? null : a.idleProofHealth(), owner, chromeFailure);
       if (!reason) return;
@@ -484,13 +650,16 @@ async function serve(m: Manifest, platform: ReturnType<typeof guardedPlatform>) 
       restart = true;
       stop();
     }, FORWARD_MS, stop));
+    if (fleet) loops.push(serialLoop(async () => {
+      for (const { slot, forward } of m.slots) if (eviction.heldOut(slot)) platform.evict([forward]);
+    }, 1000, stop));
     loops.push(serialLoop(async () => {
       if (own() === null || currentAdmin || refreshing || performance.now() - lastObserveAttempt < OBSERVE_RETRY_MS) return;
       const v = a.inspectLocal();
       if (!v?.ok) return;
       const p = v.value.pending;
-      if (p?.phase === "published" || (p?.phase === "claimed" && p.intent.kind !== "recovery" && !editor) || (!p && v.value.editingEnabled &&
-          (v.value.lastProven.policy.revision !== lastProofRevision || performance.now() - lastProofAt > ORIGIN_MS))) await observe();
+      if (p?.phase === "published" || (p?.phase === "claimed" && p.intent.kind !== "recovery" && !editorProven) || (!p && v.value.editingEnabled &&
+          ((fleet && a.fleetLocal()?.provenSlot === null) || (v.value.lastProven.policy.revision !== lastProofRevision || performance.now() - lastProofAt > ORIGIN_MS)))) await observe();
     }, 1400, stop));
     await ending.promise;
   } finally {
@@ -555,13 +724,16 @@ async function sendAdmin(request: unknown) {
 
 if (import.meta.main) {
   try {
-    const [op, arg, extra, fourth, fifth] = process.argv.slice(2);
+    const [op, arg, extra, fourth, ...more] = process.argv.slice(2);
     if (process.platform === "linux" && op === "bind-probe" && arg && !extra) await probeBinding(Number(arg));
     else {
-      if (process.platform !== "linux" || process.geteuid?.() !== 0 || fifth || (extra && op !== "attest-bind")) throw new Error("Linux local root required");
+      if (process.platform !== "linux" || process.geteuid?.() !== 0 || (more.length && op !== "attest-bind") || (extra && op !== "attest-bind")) throw new Error("Linux local root required");
       process.umask(0o077);
       if (op === "attest-bind" && arg && extra && fourth) {
-        const attestation = inspectBindHooks(loadManifest(), arg, extra, fourth);
+        const tags = [extra, fourth, ...more];
+        if (tags.length % 2) throw new Error("expected one IPv4 and one IPv6 tag per home slot");
+        const pairs = Array.from({ length: tags.length / 2 }, (_, i) => [tags[2 * i]!, tags[2 * i + 1]!] as const);
+        const attestation = inspectBindHooks(loadManifest(), arg, pairs);
         const temp = `${ROOT}/.bind-guard-${randomBytes(16).toString("hex")}`;
         try {
           createSynced(temp, JSON.stringify(attestation), 0o600);
@@ -576,6 +748,12 @@ if (import.meta.main) {
         if (op === "stage") stage(m); else process.exitCode = await serve(m, platform);
       } else if (op === "repin" && !arg) {
         repin();
+      } else if (op === "adopt-slots" && (!arg || (arg === "check" && !extra))) {
+        adoptSlots(arg === "check");
+      } else if (op === "devices" && !arg) {
+        await sendAdmin({ op });
+      } else if (op === "revoke" && arg && !extra && /^[di]-[0-9a-f]{16}$/.test(arg)) {
+        await sendAdmin({ op, device: arg });
       } else if ((op === "status" || op === "bootstrap") && !arg) await sendAdmin({ op });
       else if ((op === "disable" || op === "prepare") && arg && /^\d{1,16}$/.test(arg) && domainUInt(Number(arg))) await sendAdmin({ op, epoch: Number(arg) });
       else if ((op === "recover" || op === "legacy-preflight" || op === "idle-cancel-unstarted") && !arg) {
@@ -599,7 +777,7 @@ if (import.meta.main) {
           if (!req) throw new Error("invalid recovery request");
           await sendAdmin({ ...req, op });
         }
-      } else throw new Error("use legacy-preflight (domain array stdin), attest-bind <cgroup> <ipv4-tag> <ipv6-tag>, stage, repin, serve, serve-sshd, status, bootstrap, disable <epoch>, prepare <epoch>, recover (JSON stdin), or idle-cancel-unstarted (JSON stdin)");
+      } else throw new Error("use legacy-preflight (domain array stdin), attest-bind <cgroup> <ipv4-tag> <ipv6-tag> (one pair per home slot), stage, repin, adopt-slots [check], devices, revoke <device-or-invite>, serve, serve-sshd, status, bootstrap, disable <epoch>, prepare <epoch>, recover (JSON stdin), or idle-cancel-unstarted (JSON stdin)");
     }
   } catch (e) { console.error(e instanceof Error ? e.message : "managed supervisor unavailable"); process.exitCode = 1; }
 }

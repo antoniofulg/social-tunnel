@@ -759,3 +759,28 @@ test("[domains C4] fixed policy and journal paths refuse symlinks rather than ch
   symlinkSync(displaced, journal);
   expect(() => f.open()).toThrow();
 });
+
+test("[MM23] a new home order is root-only, keeps the list, publishes no DIRECT and later edits keep the order", () => {
+  const f = fixture(["wikipedia.org"]);
+  const p = f.open();
+  expect(p.proposeRoute(f.editor, id(), [PORT, 8789])).toEqual(err("unauthorized"));
+  expect(p.proposeRoute(f.proxy, id(), [PORT, 8789])).toEqual(err("unauthorized"));
+  expect(p.proposeRoute(f.admin, id(), [PORT])).toEqual(err("conflict"));
+  expect(p.proposeRoute(f.admin, id(), [])).toEqual(err("invalid_request"));
+  expect(p.proposeRoute(f.admin, id(), [PORT, PORT])).toEqual(err("invalid_request"));
+  expect(readFileSync(f.policyPath, "utf8")).toBe(f.initial);
+  const moved = value(p.proposeRoute(f.admin, id(), [8789, PORT]));
+  expect(moved.target.domains).toEqual(["wikipedia.org"]);
+  // Nothing is written until a home has activated the revision and said so.
+  expect(readFileSync(f.policyPath, "utf8")).toBe(f.initial);
+  expect(value(p.beginActivation(f.proxy, moved.operationId)).phase).toBe("activating");
+  expect(value(p.publish(f.proxy, receipt(moved))).phase).toBe("published");
+  const route = pac(readFileSync(f.policyPath, "utf8"));
+  expect(route("wikipedia.org")).toBe(`PROXY 127.0.0.1:8789; ${PROXY}`);
+  expect(route("unselected.example")).toBe("DIRECT");
+  const observer = f.session({ role: "observer", epoch: EPOCH, generation: "browser-1" });
+  expect(p.finalize(observer, { ...receipt(moved), browserGeneration: "browser-1", policyDigest: hashBytes(readFileSync(f.policyPath, "utf8")),
+    positive: `${nonce}.e${EPOCH}.r${INIT + 1}.pac.invalid`, negative: `${"b".repeat(32)}.e${EPOCH - 1}.r${INIT + 1}.pac.invalid` }).ok).toBe(true);
+  const add = value(p.propose(f.editor, "add", wire("wipo.int", id(2, EPOCH, INIT + 1), INIT + 1)));
+  expect(add.target.policy.ports).toEqual([8789, PORT]);
+});

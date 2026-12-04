@@ -1,6 +1,6 @@
 // Concept A's doctor list: every hop in doctor's order with its word and detail; the failed hop
 // carries its full fix.
-import { HOP_NAMES, TONE, type Tone, type Word } from "../route";
+import { hopName, TONE, type Tone, type Word } from "../route";
 import type { Doctor, Hop } from "../types";
 import { FixBlock } from "./FixBlock";
 import { Stat } from "./Stat";
@@ -25,8 +25,8 @@ export function HopList({ doctor }: { doctor: Doctor }) {
                 <Stat tone={tone} />
               </span>
               <div className="min-w-0 flex-1">
-                <span>{HOP_NAMES[hop.hop] ?? hop.hop}</span>
-                {hop.ok && <p className="m-0 break-words text-xs text-text-2 select-text">{hop.detail}</p>}
+                <span>{hopName(hop.hop)}</span>
+                {(hop.ok || (hop.skipped && hop.detail !== "skipped")) && <p className="m-0 break-words text-xs text-text-2 select-text">{hop.detail}</p>}
               </div>
               <span className="text-text-2">{word}</span>
             </div>

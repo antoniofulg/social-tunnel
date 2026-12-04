@@ -79,7 +79,20 @@ impl Doctors {
         true
     }
 
-    /// Runs the call for a `try_begin` that returned true.
+    /// Waits for a run that started earlier, then marks a new one as started. For a caller whom an
+    /// older answer does not help. Returns the new run's start; pair with `finish`.
+    pub fn begin_fresh(&self, now: impl Fn() -> i64) -> i64 {
+        let mut s = self.state.lock().unwrap();
+        while s.running {
+            s = self.done.wait(s).unwrap();
+        }
+        let now = now();
+        s.running = true;
+        s.last_started = Some(now);
+        now
+    }
+
+    /// Runs the call for a `try_begin` that returned true, or a `begin_fresh`.
     pub fn finish(&self, runner: &dyn Runner, program: &Path, now: i64) -> Option<Doctor> {
         // v0.2 never passes --domain (criterion 26).
         let out = sidecar::call(

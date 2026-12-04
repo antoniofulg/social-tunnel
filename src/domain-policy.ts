@@ -9,17 +9,26 @@ export interface PolicyRevision {
   epoch: number;
   revision: number;
   routes: readonly string[];
+  // Home ports in failover order. Absent means the single enrolled port, so a policy written before
+  // failover still renders to the same bytes.
+  ports?: readonly number[];
 }
 
 export function hashBytes(bytes: string): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+export const MAX_ROUTE_PORTS = 4;
+export const policyPorts = (port: number, policy: Pick<PolicyRevision, "ports">): readonly number[] => policy.ports ?? [port];
+
 // PAC selection is intentionally broader than the PSL-aware home guard: a selected
 // parent must never turn a delegated private subtree into unintended DIRECT.
 export function renderDomainPolicy(port: number, policy: PolicyRevision): string {
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("invalid enrolled port");
-  const proxy = JSON.stringify(`PROXY 127.0.0.1:${port}`);
+  const ports = policyPorts(port, policy);
+  if (ports.length === 0 || ports.length > MAX_ROUTE_PORTS || new Set(ports).size !== ports.length ||
+      ports.some((p) => !Number.isInteger(p) || p < 1 || p > 65535)) throw new Error("invalid enrolled port");
+  // Chrome tries each proxy in order. There is no DIRECT entry, so when every home is down it fails.
+  const proxy = JSON.stringify(ports.map((p) => `PROXY 127.0.0.1:${p}`).join("; "));
   const witness = JSON.stringify(`.e${policy.epoch}.r${policy.revision}.pac.invalid`);
   const pac = `function FindProxyForURL(url, host) {
   host = host.toLowerCase().replace(/\\.$/, "");

@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { utils } from "ssh2";
 import { loadConfig, type Config } from "./config";
 import { hashBytes, protectedDirectory, syncDirectory } from "./domain-policy";
-import { domainDigest, domainTag, domainUInt, wireObject, type DomainRole } from "./domain-wire";
+import { domainDigest, domainTag, domainUInt, wireObject } from "./domain-wire";
 import { parseManagedDomainSnapshot, type ManagedDomainSnapshot } from "./managed-domains";
 import { fingerprint, type SshTarget } from "./tunnel";
 
@@ -154,7 +154,7 @@ export function managedKeyFingerprint(key: Buffer): string | null {
   } catch { return null; }
 }
 
-export function readDomainRole(enrollment: ManagedEnrollment, config: Config, role: DomainRole): SshTarget | null {
+export function readDomainRole(enrollment: ManagedEnrollment, config: Config, role: "editor" | "proxy"): SshTarget | null {
   try {
     protectedDirectory(enrollment.directory, true);
     const key = safeRead(join(enrollment.directory, FILES[role]), KEY_LIMIT);

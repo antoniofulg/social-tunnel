@@ -7,7 +7,15 @@ export type TunnelState =
   | "disconnected"
   | "reconnecting"
   | "blocked"
+  | "monitor"
   | "stopped";
+
+export interface Failing {
+  since: string;
+  host: string;
+  error: string;
+  sites?: { host: string; error: string }[];
+}
 
 // Plan door 7.
 export interface State {
@@ -17,12 +25,14 @@ export interface State {
   reason: string | null;
   since: string;
   retryAt: string | null;
+  // Set while the latest requests this run carries all fail; `host` is the last one, `sites` every one.
+  failing?: Failing | null;
   server: { host: string; port: number };
   remotePort: number;
   updatedAt: string;
 }
 
-const STATES = ["connecting", "connected", "disconnected", "reconnecting", "blocked", "stopped"];
+const STATES = ["connecting", "connected", "disconnected", "reconnecting", "blocked", "monitor", "stopped"];
 
 export function statePath(configPath: string): string {
   return join(dirname(configPath), "state.json");
@@ -47,6 +57,8 @@ export function readState(path: string): State | null {
     (s.reason === null || str(s.reason)) &&
     str(s.since) &&
     (s.retryAt === null || str(s.retryAt)) &&
+    (s.failing === undefined || s.failing === null || (str(s.failing.since) && str(s.failing.host) && str(s.failing.error) &&
+      (s.failing.sites === undefined || (Array.isArray(s.failing.sites) && s.failing.sites.every((x: any) => x && str(x.host) && str(x.error)))))) &&
     typeof s.server === "object" &&
     s.server !== null &&
     str(s.server.host) &&
@@ -139,6 +151,10 @@ export function refreshRun(path: string): void {
 // Removes the lock only while it still names this process.
 export function releaseRun(path: string): void {
   if (readLock(path)?.pid === process.pid) rmSync(path, { force: true });
+}
+
+export function lockHolder(path: string): number | null {
+  return readLock(path)?.pid || null;
 }
 
 function readLock(path: string): { pid: number; ageMs: number; ino: number } | null {

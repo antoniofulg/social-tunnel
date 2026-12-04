@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-promote-device"
+description = "Enables the promote_device command without any pre-configured scope."
+commands.allow = ["promote_device"]
+
+[[permission]]
+identifier = "deny-promote-device"
+description = "Denies the promote_device command without any pre-configured scope."
+commands.deny = ["promote_device"]

@@ -84,7 +84,8 @@ test("[C77] status and doctor without --json print readable lines with control c
       "retry at: 2026-11-21T10:00:04.000Z\n" +
       "server: vps.example.com:22\n" +
       "remote port: 8888\n" +
-      "domains: 2\n",
+      "domains: 2\n" +
+      "mode: active\n",
   );
 
   const loose = writeConfig(() => {}, 0o644);

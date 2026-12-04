@@ -50,7 +50,7 @@ test("[domains C8] the direct sink grants one exact local origin GET and rejects
   expect(await visit(url, { port: expired.port })).toBeNull();
 });
 
-type Fault = "late_policy" | "expired" | "wrong_context" | "late_context" | "old_receipt" | "wrong_sink" | "late_connect" | "not_enrolled";
+type Fault = "late_policy" | "expired" | "wrong_context" | "late_context" | "old_receipt" | "wrong_sink" | "late_connect" | "not_enrolled" | "silent_home";
 
 function cdpFixture(fault?: Fault, oldReceipt?: string, name = "fixture") {
   const input = new PassThrough();
@@ -76,7 +76,8 @@ function cdpFixture(fault?: Fault, oldReceipt?: string, name = "fixture") {
     else if (method === "Target.closeTarget") result = { success: true };
     else if (method === "Page.navigate") {
       if (params.url.startsWith("chrome:")) result = {};
-      else if (++visits === 1) result = { errorText: "net::ERR_TUNNEL_CONNECTION_FAILED" };
+      else if (++visits === 1 && fault === "silent_home") return;
+      else if (visits === 1) result = { errorText: "net::ERR_TUNNEL_CONNECTION_FAILED" };
       else {
         negative = new URL(params.url);
         if (fault === "wrong_sink") {
@@ -135,6 +136,14 @@ test("[domains C11] a silent CDP pipe is fenced and requests recovery only with 
     expect(observer.alive()).toBe(false);
     expect(restarts).toEqual([undefined, undefined, "cdp_timeout"]);
   } finally { input.destroy(); output.destroy(); }
+}, 8000);
+
+test("[MM55] a home Mac that does not answer makes the proof fail, not Chrome look broken", async () => {
+  const h = cdpFixture("silent_home");
+  try {
+    expect(await h.observer.prove(policy, bytes, () => true, h.watch)).toBeNull();
+    expect([h.visits(), h.observer.alive()]).toEqual([1, true]);
+  } finally { h.close(); }
 }, 8000);
 
 test("[domains C11] only sustained proof loss on the same responding forward requests a restart", () => {

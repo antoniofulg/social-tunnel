@@ -4,7 +4,7 @@ import { Client } from "ssh2";
 import type { Config } from "./config";
 import { DEFAULTS } from "./defaults";
 import type { Log } from "./log";
-import { writeState, type State, type TunnelState } from "./state";
+import { writeState, type Failing, type State, type TunnelState } from "./state";
 
 export type ConnectFailure = "host_key_mismatch" | "auth_failed" | "unreachable";
 
@@ -106,6 +106,8 @@ export interface TunnelOptions extends ConnectOptions {
   // Retry timer; returns a cancel function. Tests replace it to read the delay.
   schedule?: (fn: () => void, ms: number) => () => void;
   heartbeatMs?: number;
+  // Since when the latest requests all fail, or null.
+  failing?: () => Failing | null;
   // Called on every heartbeat, after state.json is rewritten.
   onHeartbeat?: () => void;
   backoffMs?: readonly number[];
@@ -114,7 +116,8 @@ export interface TunnelOptions extends ConnectOptions {
 }
 
 export interface Tunnel {
-  stop: () => Promise<void>;
+  // `monitor` ends the tunnel because this Mac changed mode; the process itself stays up.
+  stop: (as?: "stopped" | "monitor") => Promise<void>;
   // Settles when the tunnel has ended for good: stopped, or blocked by a host key mismatch.
   done: Promise<{ state: TunnelState; reason: string | null }>;
 }
@@ -160,6 +163,7 @@ export function startTunnel(options: TunnelOptions): Tunnel {
       retryAt: retryInMs === undefined ? null : new Date(now + retryInMs).toISOString(),
       server: { host: config.server.host, port: config.server.port },
       remotePort,
+      ...(options.failing && { failing: options.failing() }),
       updatedAt: stamp,
     };
     persist();
@@ -167,7 +171,7 @@ export function startTunnel(options: TunnelOptions): Tunnel {
     options.onState?.(current);
   };
   const heartbeat = setInterval(() => {
-    current = { ...current, updatedAt: new Date().toISOString() };
+    current = { ...current, ...(options.failing && { failing: options.failing() }), updatedAt: new Date().toISOString() };
     persist();
     options.onHeartbeat?.();
   }, options.heartbeatMs ?? DEFAULTS.heartbeatMs);
@@ -235,7 +239,7 @@ export function startTunnel(options: TunnelOptions): Tunnel {
     });
   }
 
-  const stop = async () => {
+  const stop = async (as: "stopped" | "monitor" = "stopped") => {
     if (stopping) return;
     stopping = true;
     cancelRetry();
@@ -256,7 +260,7 @@ export function startTunnel(options: TunnelOptions): Tunnel {
       });
       c.end();
     }
-    set("stopped");
+    set(as);
     end();
   };
 

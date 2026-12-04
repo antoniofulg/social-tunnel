@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-copy-invite"
+description = "Enables the copy_invite command without any pre-configured scope."
+commands.allow = ["copy_invite"]
+
+[[permission]]
+identifier = "deny-copy-invite"
+description = "Denies the copy_invite command without any pre-configured scope."
+commands.deny = ["copy_invite"]

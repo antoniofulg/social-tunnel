@@ -147,7 +147,7 @@ fn tray_c20_stopped_is_disconnected_except_five_seconds_after_a_spawn() {
         tracker.observe(&stopped, T0 + since_spawn);
         model::view(
             &tracker,
-            &Inputs { status: &stopped, doctor: None, child_pid: None, spawned_at: Some(T0), now: T0 + since_spawn, checking: false, open_at_login: false },
+            &Inputs { status: &stopped, doctor: None, child_pid: None, spawned_at: Some(T0), now: T0 + since_spawn, checking: false, open_at_login: false, fleet: None },
         )
     };
     assert_eq!(at(4_900).title, "Reconnecting…");
@@ -319,7 +319,7 @@ fn tray_c29_every_layout_ends_with_the_trailing_rows() {
             tracker.observe(&status, T0);
             let m = model::view(
                 &tracker,
-                &Inputs { status: &status, doctor: doctor.as_ref(), child_pid: None, spawned_at: None, now: T0, checking: false, open_at_login: true },
+                &Inputs { status: &status, doctor: doctor.as_ref(), child_pid: None, spawned_at: None, now: T0, checking: false, open_at_login: true, fleet: None },
             );
             assert_eq!(m.title, title);
             let mut expected: Vec<Entry> = Vec::new();

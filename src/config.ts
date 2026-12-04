@@ -3,7 +3,7 @@ import { isIP } from "node:net";
 import path from "node:path";
 import { utils } from "ssh2";
 import { DEFAULTS } from "./defaults";
-import { normalizeHost } from "./host";
+import { normalizeHost, sshHostKey } from "./host";
 
 // Plan door 3, schema v1. Holds no secret: the key stays in its own file.
 export interface Config {
@@ -78,7 +78,7 @@ export function parseConfig(raw: unknown, configDir: string, homedir: () => stri
     return bad("server.user", "server.user must be a user name");
   }
   // Door 8: no pin, no connection. Only the unpadded OpenSSH SHA256 form is accepted.
-  if (typeof hostKey !== "string" || !/^SHA256:[A-Za-z0-9+/]{43}$/.test(hostKey)) {
+  if (!sshHostKey(hostKey)) {
     return bad("server.hostKey", "server.hostKey must be SHA256: followed by 43 unpadded base64 characters");
   }
 

@@ -12,7 +12,7 @@ CG=/sys/fs/cgroup
 LEAF=/system.slice/$U
 PIN=/sys/fs/bpf/st-domains
 SUP=/usr/local/bin/st-domains-supervisor
-TEMPLATE=/usr/local/lib/social-tunnel-domains/guard-template.o
+TEMPLATES=/usr/local/lib/social-tunnel-domains
 SENTINEL=2125274799 # 0x7ead1eaf, the cgroup literal compiled into the template
 WORK=/run/social-tunnel-domains-provision
 CONTROL=/run/social-tunnel-domains/admin/control.sock
@@ -44,35 +44,50 @@ mkdir -m700 "$WORK"
 test -z "$(cat "$CG$LEAF/cgroup.procs")"
 leaf=$(stat -c %i "$CG$LEAF")
 (( leaf > 0 && leaf < 2147483648 ))
-python3 - "$TEMPLATE" "$WORK/guard.o" "$SENTINEL" "$leaf" <<'PY'
+mkdir -m700 "$PIN"
+tag() { bpftool -j prog show pinned "$1" | python3 -c 'import json,sys; r=json.load(sys.stdin); r=r[0] if isinstance(r,list) else r; assert not r.get("map_ids"); print(r["tag"])'; }
+# One guard per home slot: the same program with that slot's port and forward UID.
+slots=$(python3 -c '
+import json
+m = json.load(open("/etc/social-tunnel-domains/enrollment.json"))
+for s in m["slots"] if m["version"] == 2 else [{"port": m["proxyPort"], "forward": m["forward"]}]:
+    print(int(s["port"]), int(s["forward"]["uid"]))
+')
+tags=()
+while read -r port uid; do
+  template=$TEMPLATES/guard-template-$port.o
+  # A single-slot server installed before failover keeps its unnumbered template.
+  [[ -e $template || $(wc -l <<<"$slots") != 1 ]] || template=$TEMPLATES/guard-template.o
+  python3 - "$template" "$WORK/guard-$port.o" "$SENTINEL" "$leaf" <<'PY'
 import struct, sys
 data = open(sys.argv[1], 'rb').read()
 old, new = struct.pack('<i', int(sys.argv[3])), struct.pack('<i', int(sys.argv[4]))
 assert data.count(old) == 1, 'template must contain the cgroup literal exactly once'
 open(sys.argv[2], 'wb').write(data.replace(old, new))
 PY
-mkdir -m700 "$PIN"
-bpftool prog loadall "$WORK/guard.o" "$PIN"
-read -r port uid < <(python3 -c 'import json; m=json.load(open("/etc/social-tunnel-domains/enrollment.json")); print(m["proxyPort"], m["forward"]["uid"])')
-net_port=$(printf '0x%x' $(( ((port & 0xff) << 8) | (port >> 8) )))
-x4=$(bpftool prog dump xlated pinned "$PIN/st_bind4")
-x6=$(bpftool prog dump xlated pinned "$PIN/st_bind6")
-for want in "!= 0x6 goto" "!= $net_port goto" "!= 0x100007f goto" "!= $(printf '0x%x' "$uid") goto" "if r1 == $(printf '0x%x' "$leaf") goto"; do
-  grep -qF -- "$want" <<<"$x4" || { echo "unexpected st_bind4 literal: $want" >&2; exit 1; }
-done
-for want in "!= 0x6 goto" "!= $net_port goto"; do grep -qF -- "$want" <<<"$x6" || { echo "unexpected st_bind6" >&2; exit 1; }; done
-tag() { bpftool -j prog show pinned "$PIN/$1" | python3 -c 'import json,sys; r=json.load(sys.stdin); r=r[0] if isinstance(r,list) else r; assert not r.get("map_ids"); print(r["tag"])'; }
-t4=$(tag st_bind4); t6=$(tag st_bind6)
+  mkdir -m700 "$PIN/$port"
+  bpftool prog loadall "$WORK/guard-$port.o" "$PIN/$port"
+  net_port=$(printf '0x%x' $(( ((port & 0xff) << 8) | (port >> 8) )))
+  x4=$(bpftool prog dump xlated pinned "$PIN/$port/st_bind4")
+  x6=$(bpftool prog dump xlated pinned "$PIN/$port/st_bind6")
+  for want in "!= 0x6 goto" "!= $net_port goto" "!= 0x100007f goto" "!= $(printf '0x%x' "$uid") goto" "if r1 == $(printf '0x%x' "$leaf") goto"; do
+    grep -qF -- "$want" <<<"$x4" || { echo "unexpected st_bind4 literal for port $port: $want" >&2; exit 1; }
+  done
+  for want in "!= 0x6 goto" "!= $net_port goto"; do grep -qF -- "$want" <<<"$x6" || { echo "unexpected st_bind6 for port $port" >&2; exit 1; }; done
+  tags+=("$(tag "$PIN/$port/st_bind4")" "$(tag "$PIN/$port/st_bind6")")
+done <<<"$slots"
 # multi: descendant bind programs (agent slices) cannot replace the guard; every deny still applies.
-bpftool cgroup attach "$CG" bind4 pinned "$PIN/st_bind4" multi
-bpftool cgroup attach "$CG" bind6 pinned "$PIN/st_bind6" multi
-# Both replacements enforce the exclusion before any old hook is detached.
+while read -r port uid; do
+  bpftool cgroup attach "$CG" bind4 pinned "$PIN/$port/st_bind4" multi
+  bpftool cgroup attach "$CG" bind6 pinned "$PIN/$port/st_bind6" multi
+done <<<"$slots"
+# Every replacement enforces the exclusion before any old hook is detached.
 while read -r family id; do
   [[ -n $id ]] || continue
   bpftool cgroup detach "$CG" "bind$family" id "$id"
 done <<< "$previous"
 "$SUP" repin
-"$SUP" attest-bind "$LEAF" "$t4" "$t6"
+"$SUP" attest-bind "$LEAF" "${tags[@]}"
 if systemctl start "$A"; then
   for _ in $(seq 1 150); do
     if [[ -S $CONTROL && -f /run/social-tunnel-domains/sshd/launch.json ]] &&

@@ -105,6 +105,7 @@ pub enum PendingOperation {
     Add,
     Remove,
     Recovery,
+    Route,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -241,7 +242,7 @@ pub fn read_view(raw: Value) -> Option<DomainView> {
         if !valid_operation(&pending.operation_id) || pending.pending_may_go_direct != (pending.operation == PendingOperation::Add) ||
             pending.idle_only.is_some_and(|idle| !idle || pending.phase != DomainPhase::Claimed || pending.operation == PendingOperation::Recovery) ||
             match pending.operation {
-                PendingOperation::Recovery => pending.host.is_some(),
+                PendingOperation::Recovery | PendingOperation::Route => pending.host.is_some(),
                 _ => !pending.host.as_deref().is_some_and(canonical),
             } { return None; }
     }
@@ -285,7 +286,7 @@ pub fn run(runner: &dyn Runner, program: &Path, command: DomainCall, enrollment:
         ArgvError::InvalidHost => ErrorCode::InvalidDomain,
         ArgvError::InvalidRevision => ErrorCode::InvalidRevision,
         ArgvError::InvalidOperation => ErrorCode::UnknownOperation,
-        ArgvError::InvalidConfigPath => ErrorCode::Internal,
+        ArgvError::InvalidConfigPath | ArgvError::InvalidDevice => ErrorCode::Internal,
     }.error())?;
     read_reply(&out)
 }

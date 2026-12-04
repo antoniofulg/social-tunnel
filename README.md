@@ -51,6 +51,22 @@ With the [protected server package](server/linux/README.md) installed, the **Dom
   </tr>
 </table>
 
+## Several Macs
+
+With the protected server package, up to four Macs can share one server. Chrome tries them in order: if the first Mac is off, the next one carries the traffic. If all are off, the chosen sites fail. They never go out from the server's own address.
+
+| You want to | In the app | In the CLI |
+| --- | --- | --- |
+| See every Mac | **Devices** tab or the menu | `social-tunnel devices list` |
+| Add a Mac | **+ Add Mac**, then paste the code in **Set Up** on the new Mac | `devices invite --name <name> --role fallback`, then `join` with the code in `$SOCIAL_TUNNEL_JOIN_CODE` |
+| Choose which goes first | **Make Primary** | `devices promote <device-id>` |
+| Remove a Mac | **Revoke** | `devices revoke <device-id>` (an invite id cancels that invite) |
+| Stop a Mac from carrying traffic, for example away from home | **Monitor only** | `mode --set monitor` |
+
+An invite works once and expires (15 minutes by default). It carries the server's pinned host key, so joining never trusts an unknown server. The new Mac makes its own keys; they never leave it. A Mac in monitor mode still sees the others and can edit domains. Domain edits made on one Mac reach the others on their own.
+
+Any enrolled Mac can invite, promote and revoke others, so enroll only Macs you trust. The mode is always your choice: the tool does not detect whether a Mac is at home.
+
 ## Safety rules
 
 The home-side rules hold in code and are covered by tests. Failing closed and narrow server access depend on the server setup, which `doctor` checks.
@@ -153,6 +169,10 @@ Then run `social-tunnel doctor`, start the app (or `social-tunnel run`), and log
 | `social-tunnel domains add <host> --expected-revision <n>` | Proposes adding a domain; applies immediately |
 | `social-tunnel domains remove <host> --expected-revision <n>` | Proposes removing a domain; applies immediately |
 | `social-tunnel domains retry <operation-id>` | Checks an earlier edit until it is applied |
+| `social-tunnel devices list \| invite \| promote \| revoke` | Shows and manages the enrolled Macs |
+| `social-tunnel join --code <code>` | Enrolls this Mac and checks every hop. `$SOCIAL_TUNNEL_JOIN_CODE` keeps the code out of the process list |
+| `social-tunnel leave` | Removes what `join` made on this Mac, so it can join again |
+| `social-tunnel mode [--set active\|monitor]` | Shows or sets whether this Mac may carry traffic |
 
 Every command accepts `--json` (one JSON object on stdout) and returns without input. Exit codes are stable: `0` OK, `1` internal error, `2` usage, config or invalid input (such as a bad hostname), `10` tunnel or authority unavailable, `11` server refused the tunnel port, `12` domain not on the allowlist, `13` host key mismatch, `14` tunnel user too permissive.
 
@@ -163,6 +183,7 @@ Every command accepts `--json` (one JSON object on stdout) and returns without i
 | `disconnected` | Connection lost or key refused; `retryAt` says when it tries again |
 | `reconnecting` | Trying again (1, 2, 4, 8, 16, then every 30 s) |
 | `blocked` | The server refused the port (retried every 30 s) or presented a different host key (stops) |
+| `monitor` | Running on purpose without a tunnel: this Mac carries no traffic (`status` exits 0) |
 | `stopped` | No `run` is active, or it serves another server than this config |
 
 ## For AI agents
@@ -182,7 +203,7 @@ Every command accepts `--json` (one JSON object on stdout) and returns without i
 
 ## Limits
 
-- Works only while the home computer is on and online. For 24/7 use, run it on an always-on device at home.
+- Works only while a home computer is on and online. For 24/7 use, run it on an always-on device at home or add a second Mac.
 - Platforms may still restrict accounts used for automation. Prefer a secondary account and a human pace.
 - Every process on the server that can reach `127.0.0.1:8888` can use the tunnel for the allowlisted domains. Keep the list short.
 

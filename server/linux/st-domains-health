@@ -4,29 +4,43 @@ export LC_ALL=C
 
 host=${ST_PROBE_HOST:-}
 port=${ST_PROXY_PORT:-}
-if [[ ! $host =~ ^([a-zA-Z0-9][a-zA-Z0-9-]*\.)+[a-zA-Z][a-zA-Z0-9-]*$ ||
-      ! $port =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); then
+read -r -a ports <<<"$port"
+valid=1
+for p in "${ports[@]}"; do [[ $p =~ ^[1-9][0-9]{0,4}$ ]] && (( p <= 65535 )) || valid=0; done
+if [[ ! $host =~ ^([a-zA-Z0-9][a-zA-Z0-9-]*\.)+[a-zA-Z][a-zA-Z0-9-]*$ || $valid = 0 ]] || (( ${#ports[@]} < 1 || ${#ports[@]} > 4 )); then
   echo 'Social Tunnel health: invalid ST_PROBE_HOST or ST_PROXY_PORT' >&2
   exit 1
 fi
 
-rc=0
-result=$(curl -q --silent --output /dev/null --connect-timeout 5 --max-time 10 \
-  --head --proto '=https' --noproxy '' --proxy "http://127.0.0.1:$port" \
-  --write-out '%{http_connect}/%{http_code}' --url "https://$host/") || rc=$?
-case "$result" in
-  200/[23][0-9][0-9])
-    if (( rc == 0 )); then status=ok; else status=origin_transport_error; fi ;;
-  200/000) status=origin_transport_error ;;
-  200/[0-9][0-9][0-9]) status=origin_http_error ;;
-  000/000) status=proxy_unreachable_or_no_connect_response ;;
-  [0-9][0-9][0-9]/[0-9][0-9][0-9]) status=proxy_rejected_connect ;;
-  *) status=probe_error; result=unknown ;;
-esac
-if [[ $status != ok ]]; then
-  printf 'Social Tunnel health: %s (CONNECT/origin %s, curl %d)\n' "$status" "$result" "$rc" >&2
-  exit 1
+# Chrome's own policy holds the failover order. Health must judge the same order, also after a promote.
+policy=${ST_POLICY_FILE:-/etc/opt/chrome/policies/managed/social-tunnel.json}
+if [[ -r $policy ]]; then
+  live=$(sed -n 's/.*base64,\([A-Za-z0-9+/=]*\).*/\1/p' "$policy" | base64 -d 2>/dev/null | grep -oE 'PROXY 127\.0\.0\.1:[0-9]+' | sed 's/.*://' | awk '!seen[$0]++' | head -4) || live=
+  [[ -z $live ]] || read -r -d '' -a ports <<<"$live" || true
 fi
+
+# Chrome moves to the next port only when one refuses the connection. A port that answers badly is down.
+status=probe_error
+for p in "${ports[@]}"; do
+  rc=0
+  result=$(curl -q --silent --output /dev/null --connect-timeout 5 --max-time 10 \
+    --head --proto '=https' --noproxy '' --proxy "http://127.0.0.1:$p" \
+    --write-out '%{http_connect}/%{http_code}' --url "https://$host/") || rc=$?
+  case "$result" in
+    200/[23][0-9][0-9])
+      if (( rc == 0 )); then status=ok; else status=origin_transport_error; fi ;;
+    200/000) status=origin_transport_error ;;
+    200/[0-9][0-9][0-9]) status=origin_http_error ;;
+    000/000) status=proxy_unreachable_or_no_connect_response ;;
+    [0-9][0-9][0-9]/[0-9][0-9][0-9]) status=proxy_rejected_connect ;;
+    *) status=probe_error; result=unknown ;;
+  esac
+  [[ $status = ok ]] && break
+  printf 'Social Tunnel health: port %s %s (CONNECT/origin %s, curl %d)\n' "$p" "$status" "$result" "$rc" >&2
+  # 7: the connection was refused.
+  (( rc == 7 )) || break
+done
+[[ $status = ok ]] || exit 1
 
 credential=${CREDENTIALS_DIRECTORY:-/run/credentials/social-tunnel-domains-health.service}/social-tunnel-heartbeat.url
 [[ -f $credential ]] || exit 0

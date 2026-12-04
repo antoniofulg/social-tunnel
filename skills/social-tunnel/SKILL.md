@@ -38,6 +38,18 @@ An edit applies immediately and can interrupt what the agents are doing in their
 
 Exit `10` with `conflict` means the revision changed or another edit is pending: list again and use the new revision. `recovery_required` needs the server administrator; stop and report it.
 
+## Several Macs
+
+Run these on any enrolled Mac, with `--json`.
+
+- See them: `social-tunnel devices list --json`. `activeDevice` is the id of the Mac that routes now; `null` means none does and the chosen sites fail. `devices[].state` is `active`, `standby`, `monitor` or `offline`.
+- `status --json` adds `thisDevice`, `peers`, `activeRoute` and `vps`. State `monitor` exits `0`: that Mac is meant to carry nothing.
+- Add one: `devices invite --name <name> --role fallback --json` returns a `code` that works once. On the new Mac run `social-tunnel join --json` with the code in `$SOCIAL_TUNNEL_JOIN_CODE`. Done when it returns `ok: true`. Treat the code as a secret: never log it or save it to a file.
+- Reorder: `devices promote <device-id> --json`. Remove a Mac or cancel an invite: `devices revoke <id> --json`. Let a revoked Mac rejoin: `leave --json` on it, then `join`. Set this Mac: `mode --set active|monitor --json`.
+- Ask the user before `invite`, `promote`, `revoke`, `join`, `leave` or `mode --set`, naming the Mac. Use `active` only on a Mac that is at home.
+
+Exit `2` with `unknown_device`, `last_device`, `no_free_slot` or `invite_invalid` is a refusal: do not retry unchanged. `setup_required` means the server has no device management.
+
 ## Boundaries
 
 - The user logs in to each platform in the agent's browser. Leave passwords, 2FA codes and cookies to them.

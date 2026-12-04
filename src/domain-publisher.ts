@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { closeSync, constants, lstatSync, openSync } from "node:fs";
 import { join } from "node:path";
-import { hashBytes, protectedDirectory, renderDomainPolicy, syncDirectory, type DomainPolicySink, type PolicyRevision } from "./domain-policy";
+import { hashBytes, policyPorts, protectedDirectory, renderDomainPolicy, syncDirectory, type DomainPolicySink, type PolicyRevision } from "./domain-policy";
 import { isAllowed } from "./host";
 import { normalizeManagedDomain, parseManagedDomainSnapshot, type ManagedDomainSnapshot } from "./managed-domains";
 
@@ -15,8 +15,8 @@ const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 type Edit = "add" | "remove";
 export type PublisherPrincipal =
-  | { role: "editor"; enrollment: string; epoch: number }
-  | { role: "proxy"; enrollment: string; epoch: number; generation: string }
+  | { role: "editor"; enrollment: string; epoch: number; slot?: string }
+  | { role: "proxy"; enrollment: string; epoch: number; generation: string; slot?: string }
   | { role: "observer"; enrollment: string; epoch: number; generation: string }
   | { role: "local_admin"; enrollment: string };
 
@@ -67,7 +67,7 @@ interface Proposal {
   host: string;
 }
 
-type Intent = { kind: Edit; proposal: Proposal } | { kind: "recovery"; releaseDirect: readonly string[] };
+type Intent = { kind: Edit; proposal: Proposal } | { kind: "route" } | { kind: "recovery"; releaseDirect: readonly string[] };
 type Target = { policy: PolicyRevision; domains: readonly string[]; domainsDigest: string };
 type Phase = "claimed" | "activating" | "publishing" | "published";
 
@@ -172,8 +172,9 @@ function snapshot(revision: number, entries: unknown): ManagedDomainSnapshot | n
   return result.ok ? result.snapshot : null;
 }
 
-function target(epoch: number, domains: ManagedDomainSnapshot, routes = domains.domains): Target {
-  return { domains: domains.domains, domainsDigest: hashBytes(JSON.stringify(domains.domains)), policy: { epoch, revision: domains.revision, routes } };
+function target(epoch: number, domains: ManagedDomainSnapshot, routes = domains.domains, ports?: readonly number[]): Target {
+  return { domains: domains.domains, domainsDigest: hashBytes(JSON.stringify(domains.domains)),
+    policy: { epoch, revision: domains.revision, routes, ...(ports ? { ports } : {}) } };
 }
 
 function journal<Session>(options: PublisherOptions<Session>, initial?: JournalState) {
@@ -443,7 +444,8 @@ export function openDomainPublisher<Session>(options: PublisherOptions<Session>)
       if (state.cancelledUnadmitted?.includes(proposal.operationId)) return fail("operation_cancelled");
       const pending = state.pending;
       if (pending) {
-        return pending.operationId === proposal.operationId && pending.intent.kind === kind && pending.intent.proposal.host === proposal.host
+        return pending.operationId === proposal.operationId && (pending.intent.kind === "add" || pending.intent.kind === "remove") &&
+          pending.intent.kind === kind && pending.intent.proposal.host === proposal.host
           ? ok(pending) : fail("conflict");
       }
       if (state.version !== 1 && (state.cancelledUnadmitted?.length ?? 0) >= MAX_GUARDED_TOMBSTONES) return fail("limit");
@@ -462,12 +464,39 @@ export function openDomainPublisher<Session>(options: PublisherOptions<Session>)
       if (policy.read() !== rendered(state.recordedPolicy)) return fail("not_ready");
       const operation: PublisherOperation = {
         operationId: proposal.operationId, expectedRevision: proposal.expectedRevision, proxyGeneration: state.proxyGeneration,
-        intent: { kind, proposal }, target: target(state.epoch, domains, routes.domains), phase: "claimed",
+        intent: { kind, proposal }, target: target(state.epoch, domains, routes.domains, state.lastProven.policy.ports), phase: "claimed",
       };
       state.allocatedRevision = revision;
       state.pending = operation;
       save();
       return ok(operation);
+    });
+  }
+
+  // Root-local only: reorders the home ports. Domains and selectors stay as proven, and the change takes
+  // the same claim, home receipt, publication and browser proof as an edit.
+  function proposeRoute(session: Session, operation: string, ports: readonly number[]): PublisherResult<PublisherOperation> {
+    return store.transact((state, save) => {
+      const denied = authorize(state, session, "local_admin");
+      if (denied) return denied;
+      if (state.recovery) return fail("recovery_required");
+      if (!state.editingEnabled || state.version !== 1) return fail("not_ready");
+      if (state.pending || state.allocatedRevision === Number.MAX_SAFE_INTEGER) return fail("conflict");
+      const { domains: names, policy: proven } = state.lastProven;
+      if (!operationId(operation, state.epoch, proven.revision)) return fail("invalid_request");
+      if (policyPorts(proxyPort, proven).join() === ports.join()) return fail("conflict");
+      const revision = state.allocatedRevision + 1;
+      const domains = snapshot(revision, names);
+      if (!domains) return fail("limit");
+      const next = target(state.epoch, domains, proven.routes, [...ports]);
+      try { rendered(next.policy); } catch { return fail("invalid_request"); }
+      if (policy.read() !== rendered(state.recordedPolicy)) return fail("not_ready");
+      const pending: PublisherOperation = { operationId: operation, expectedRevision: proven.revision,
+        proxyGeneration: state.proxyGeneration, intent: { kind: "route" }, target: next, phase: "claimed" };
+      state.allocatedRevision = revision;
+      state.pending = pending;
+      save();
+      return ok(pending);
     });
   }
 
@@ -676,7 +705,7 @@ export function openDomainPublisher<Session>(options: PublisherOptions<Session>)
       if (image === "interrupted") state.syncInterruptedRecovery = true;
       const operation: PublisherOperation = {
         operationId: request.operationId, expectedRevision: expected, proxyGeneration: request.proxyGeneration,
-        intent: { kind: "recovery", releaseDirect: release.domains }, target: target(state.epoch, domains, routes.domains), phase: "claimed",
+        intent: { kind: "recovery", releaseDirect: release.domains }, target: target(state.epoch, domains, routes.domains, (state.possiblyWritten ?? state.recordedPolicy).ports), phase: "claimed",
         homePreimage,
       };
       state.pending = operation;
@@ -687,6 +716,6 @@ export function openDomainPublisher<Session>(options: PublisherOptions<Session>)
     });
   }
 
-  return { inspect, inspectPolicy, inspectIdleCandidate, inspectCompletedIdleWindow, cancelIdleCandidate, propose, reconcile, beginActivation,
+  return { inspect, inspectPolicy, inspectIdleCandidate, inspectCompletedIdleWindow, cancelIdleCandidate, propose, proposeRoute, reconcile, beginActivation,
     publish, finalize, disable, authorizeRecovery, close: store.close };
 }

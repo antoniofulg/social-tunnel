@@ -15,3 +15,6 @@ export function matchesDomain(host: string, domain: string): boolean {
 export function isAllowed(host: string, domains: readonly string[]): boolean {
   return domains.some((domain) => matchesDomain(host, domain));
 }
+
+// The one accepted form of a pinned server key: the unpadded OpenSSH SHA256 fingerprint.
+export const sshHostKey = (v: unknown): v is string => typeof v === "string" && /^SHA256:[A-Za-z0-9+/]{43}$/.test(v);

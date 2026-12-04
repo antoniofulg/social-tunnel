@@ -83,6 +83,7 @@ for (const [scheme, busy] of [["light", false], ["dark", false], ["light", true]
       }
       await field.fill("wipo.int");
       await field.press("Enter");
+      await page.getByRole("group", { name: "Add wipo.int?" }).getByRole("button", { name: "Add" }).click();
       await expect(page.getByText("Until applied, this domain may still go directly from the server.")).toBeVisible();
       if (busy) await expect(page.getByText("Waiting for the enrolled browsers to be idle.")).toBeVisible();
       await expect(page.getByRole("list", { name: "Last verified domains" }).getByText("wipo.int")).toHaveCount(0);

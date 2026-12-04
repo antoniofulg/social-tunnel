@@ -2,7 +2,7 @@
 import { useRef, type KeyboardEvent } from "react";
 import { TABS, type Tab } from "../types";
 
-const LABEL: Record<Tab, string> = { status: "Status", server: "Server", domains: "Domains", general: "General" };
+const LABEL: Record<Tab, string> = { status: "Status", server: "Server", domains: "Domains", devices: "Devices", general: "General" };
 
 export const tabId = (tab: Tab) => `tab-${tab}`;
 export const panelId = (tab: Tab) => `panel-${tab}`;

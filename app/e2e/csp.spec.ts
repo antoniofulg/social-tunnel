@@ -34,6 +34,7 @@ async function open(page: Page, snap: Snapshot | null, hash = "") {
       unregisterCallback: (id: number) => callbacks.delete(id),
       invoke: async (cmd: string, args: { event?: string; handler?: number }) => {
         if (cmd === "get_snapshot") return snap;
+        if (cmd === "get_devices") return snap?.fleet;
         if (cmd === "plugin:event|listen") {
           listeners.set(args.event!, [...(listeners.get(args.event!) ?? []), args.handler!]);
           return args.handler;
@@ -84,9 +85,9 @@ for (const scheme of ["light", "dark"] as const) {
   test.describe(`${scheme} appearance`, () => {
     test.use({ colorScheme: scheme });
 
-    test(`[tray-app C89] raises no CSP violation and carries no style attribute on Status, Server, Domains, General and Set Up (${scheme})`, async ({ page }) => {
+    test(`[tray-app C89] raises no CSP violation and carries no style attribute on Status, Server, Domains, Devices, General and Set Up (${scheme})`, async ({ page }) => {
       await open(page, keyChanged());
-      for (const tab of ["Status", "Server", "Domains", "General"]) {
+      for (const tab of ["Status", "Server", "Domains", "Devices", "General"]) {
         await page.getByRole("tab", { name: tab }).click();
         await expect(page.getByRole("tab", { name: tab })).toHaveAttribute("aria-selected", "true");
         await expect(page.getByRole("tabpanel")).toBeVisible();
@@ -108,7 +109,7 @@ for (const scheme of ["light", "dark"] as const) {
     test(`captures every view from the stubbed page (${scheme})`, async ({ page }) => {
       mkdirSync(captures, { recursive: true });
       await open(page, keyChanged());
-      for (const tab of ["Status", "Server", "Domains", "General"]) {
+      for (const tab of ["Status", "Server", "Domains", "Devices", "General"]) {
         await page.getByRole("tab", { name: tab }).click();
         await page.screenshot({ path: join(captures, `stub-${tab.toLowerCase()}-${scheme}.png`) });
       }
@@ -116,6 +117,48 @@ for (const scheme of ["light", "dark"] as const) {
       await page.getByRole("heading", { name: "4. Check every hop" }).waitFor();
       await page.screenshot({ path: join(captures, `stub-setup-${scheme}.png`) });
     });
+  });
+}
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`[MM39] Devices and the invite dialog fit 640×560 with no CSP violation (${scheme})`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize({ width: 640, height: 560 });
+    const mac = (id: string, name: string, n: number, state: string) => ({ id, name, slot: `s${n}`, port: 8887 + n, priority: n,
+      role: n === 1 ? "primary" : "fallback", state, lastHeartbeat: new Date().toISOString(), lastProof: null, self: n === 1 });
+    const snap = snapshot();
+    Object.assign(snap.status!, { mode: "active", managedDomains: { state: "activation_unknown", active: null, pending: null } });
+    Object.assign(snap, { reduceTransparency: true, fleet: {
+      devices: [mac("d-00000000000000aa", "Mac Studio", 1, "active"), mac("d-00000000000000bb", "W".repeat(40), 2, "standby")],
+      invites: [], activeDevice: "d-00000000000000aa", activeProven: true, route: { state: "applied", ports: [8888, 8889] },
+      domains: { revision: 3, count: 2 }, freeSlots: 1 } });
+    await open(page, snap);
+    await page.getByRole("tab", { name: "Devices" }).click();
+    await expect(page.getByRole("list", { name: "Enrolled Macs" }).getByRole("listitem")).toHaveCount(2);
+    const wide = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(await wide()).toBe(0);
+    await page.getByRole("button", { name: "+ Add Mac" }).click();
+    await expect(page.getByRole("dialog", { name: "Add a Mac" })).toBeInViewport({ ratio: 1 });
+    for (let i = 0; i < 8; i++) {
+      await page.keyboard.press("Tab");
+      expect(await page.evaluate(() => document.activeElement === document.body || !!document.activeElement?.closest("dialog"))).toBe(true);
+    }
+    // A clicked button takes no focus in WebKit. Escape must still reach the dialog.
+    await page.getByText("Role", { exact: true }).click();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await page.getByRole("button", { name: "+ Add Mac" }).click();
+    expect(await styled(page)).toBe(0);
+    expect(await violations(page)).toEqual([]);
+    if (process.env.ST_PROOF_CAPTURES) {
+      mkdirSync(process.env.ST_PROOF_CAPTURES, { recursive: true });
+      await page.screenshot({ path: join(process.env.ST_PROOF_CAPTURES, `invite-${scheme}.png`) });
+      await page.getByRole("button", { name: "Cancel" }).click();
+      await page.screenshot({ path: join(process.env.ST_PROOF_CAPTURES, `devices-${scheme}.png`) });
+      await page.getByRole("tab", { name: "Status" }).click();
+      await page.evaluate(() => (window as unknown as { __emit: (e: string, p: unknown) => void }).__emit("settings-view", "setup"));
+      await page.screenshot({ path: join(process.env.ST_PROOF_CAPTURES, `join-${scheme}.png`) });
+    }
   });
 }
 

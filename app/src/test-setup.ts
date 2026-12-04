@@ -10,3 +10,6 @@ afterEach(() => {
   cleanup();
   if (typeof window !== "undefined") window.location.hash = "";
 });
+
+// jsdom has no modal dialogs.
+if (typeof HTMLDialogElement !== "undefined") HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true; };

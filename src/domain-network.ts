@@ -11,6 +11,8 @@ export async function resolveManagedHost(host: string, signal: AbortSignal, quer
   try {
     const answers = await Promise.allSettled([query.resolve4(host), query.resolve6(host)]);
     signal.throwIfAborted();
+    // No family answered: the reason must reach the log, not read as a host with no address.
+    if (answers.every((answer) => answer.status === "rejected")) throw (answers[0] as PromiseRejectedResult).reason;
     return answers.flatMap((answer) => answer.status === "fulfilled" ? answer.value : []);
   } finally { signal.removeEventListener("abort", cancel); }
 }
@@ -19,12 +21,13 @@ export const dialManagedAddress: Dialer = async (address, port, signal) => {
   signal?.throwIfAborted();
   const socket = net.connect({ host: address, port });
   const { promise, resolve, reject } = Promise.withResolvers<net.Socket>();
+  let failure: Error | undefined;
   const abort = () => socket.destroy();
   signal?.addEventListener("abort", abort, { once: true });
-  socket.on("error", abort);
+  socket.on("error", (err) => { failure = err; abort(); });
   socket.once("close", () => {
     signal?.removeEventListener("abort", abort);
-    reject(new Error("managed dial closed"));
+    reject(failure ?? new Error("managed dial closed"));
   });
   socket.once("connect", () => {
     signal?.removeEventListener("abort", abort);

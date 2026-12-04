@@ -5,7 +5,7 @@ export const STOP_NAMES = ["This Mac", "Server", "Tunnel port", "Domains"] as co
 
 const GROUPS: readonly (readonly string[])[] = [
   ["config", "key", "egress"],
-  ["server_reachable", "ssh_auth"],
+  ["server_reachable", "ssh_auth", "authority"],
   ["forward", "lockdown"],
   ["domain"],
 ];
@@ -32,7 +32,11 @@ export const HOP_NAMES: Record<string, string> = {
   forward: "Tunnel port",
   lockdown: "Lock-down",
   egress: "Internet from this Mac",
+  authority: "Mac list on the server",
+  route: "Active route",
 };
+
+export const hopName = (hop: string): string => HOP_NAMES[hop] ?? (hop.startsWith("peer:") ? "Other Mac" : hop);
 
 export const failedHop = (doctor: Doctor): Hop | undefined => doctor.hops.find((h) => !h.ok && !h.skipped);
 
@@ -56,6 +60,7 @@ export function stopWords(doctor: Doctor | null, unreadable: boolean): Word[] {
     stopWord(doctor.hops.filter((h) => ids.includes(h.hop)), doctor.exit),
   );
   const domainHops = doctor.hops.filter((h) => h.hop === "domain");
-  const domains: Word = domainHops.length > 0 ? stopWord(domainHops, doctor.exit) : words.every((w) => w === "OK") ? "OK" : "Skipped";
+  const route = doctor.hops.find((h) => h.hop === "route" && !h.skipped);
+  const domains: Word = route && !route.ok ? "Failed" : domainHops.length > 0 ? stopWord(domainHops, doctor.exit) : route || words.every((w) => w === "OK") ? "OK" : "Skipped";
   return [...words, domains];
 }

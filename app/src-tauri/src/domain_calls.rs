@@ -101,6 +101,13 @@ impl DomainCalls {
         self.state.lock().unwrap().scope
     }
 
+    /// For the tray's own read-only poll, which must not hold the call slot a user edit needs.
+    pub(crate) fn enrolled(&self) -> Option<(u64, EnrollmentToken)> {
+        let state = self.state.lock().unwrap();
+        (!state.closed && state.readable).then_some(())?;
+        state.enrollment.map(|token| (state.scope, token))
+    }
+
     pub(crate) fn ticket(&self, displayed: u64) -> Result<u64, DomainError> {
         self.state.lock().unwrap().authorize(displayed)?;
         Ok(displayed)
@@ -175,6 +182,27 @@ mod tests {
 
     impl Drop for Fixture {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn mm69_a_lost_enrollment_ends_the_mac_list_even_when_the_config_is_unchanged() {
+        let dir = Fixture::new("lost");
+        let path = dir.0.join("config.json");
+        fs::write(&path, r#"{"revision":7}"#).unwrap();
+        let config = || Some(ConfigStamp::read(path.to_str().unwrap()).unwrap());
+        let token = EnrollmentToken::parse(&"a".repeat(64));
+        let calls = DomainCalls::default();
+        calls.observe(config(), token);
+        let scope = calls.scope();
+        assert!(calls.enrolled().is_some_and(|(at, _)| at == scope));
+        // The scope does not move, so only this answer tells the tray to drop the list it shows.
+        calls.observe(config(), None);
+        assert_eq!(calls.scope(), scope);
+        assert!(calls.enrolled().is_none());
+        calls.observe(config(), token);
+        assert!(calls.enrolled().is_some());
+        calls.observe(None, token);
+        assert!(calls.enrolled().is_none());
     }
 
     #[test]

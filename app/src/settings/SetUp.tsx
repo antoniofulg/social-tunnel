@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import type { Snapshot } from "../types";
 import { failedHop } from "../route";
 import { Button } from "./Button";
+import { JoinForm } from "./JoinForm";
 import { FixBlock } from "./FixBlock";
 import { Note } from "./Note";
 
@@ -27,14 +28,19 @@ interface Props {
   snapshot: Snapshot | null;
   busy: boolean;
   onCheck: () => void;
+  joinResult: string;
+  onJoinStart: () => void;
+  onJoined: (checked: boolean | null) => void;
 }
 
-export function SetUp({ snapshot, busy, onCheck }: Props) {
+export function SetUp({ snapshot, busy, onCheck, joinResult, onJoinStart, onJoined }: Props) {
   const configPath = snapshot?.configPath ?? null;
   const failed = snapshot?.doctor ? failedHop(snapshot.doctor) : undefined;
   return (
     <div>
       <h2 className="m-0 text-[15px] font-semibold">Set Up</h2>
+      <JoinForm result={joinResult} onStart={onJoinStart} onJoined={onJoined} />
+      <h3 className="mt-4 mb-0 text-[13px] font-semibold">Or set up a new server</h3>
       <ol className="mt-3.5 mb-0 grid list-none gap-3.5 p-0">
         <Step title="1. Create a dedicated key on this Mac">
           Use a key only for this.

@@ -1,5 +1,6 @@
 //! Reads one `status --json` call into what the tray may trust (plan criteria 13 and 90).
 
+use crate::devices::DeviceMode;
 use crate::domains::{self, DomainView, EnrollmentToken};
 use crate::sidecar::CallOutput;
 use serde::Serialize;
@@ -34,6 +35,8 @@ pub struct RunStatus {
     pub allowlist: Vec<String>,
     pub key_path: Option<String>,
     pub config_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<DeviceMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub managed_domains: Option<DomainView>,
     #[serde(skip)]
@@ -95,7 +98,7 @@ fn run_status(exit: i32, o: &Map<String, Value>) -> Option<RunStatus> {
     let reason = opt_string(o, "reason")?;
     let ok = o.get("ok").and_then(Value::as_bool);
     let fits = match exit {
-        0 => ok == Some(true) && state == "connected",
+        0 => ok == Some(true) && (state == "connected" || state == "monitor"),
         10 => ok == Some(false) && ["connecting", "reconnecting", "disconnected", "stopped"].contains(&state.as_str()),
         11 => state == "blocked" && reason.as_deref() == Some("port_blocked"),
         13 => state == "blocked" && reason.as_deref() == Some("host_key_mismatch"),
@@ -107,6 +110,10 @@ fn run_status(exit: i32, o: &Map<String, Value>) -> Option<RunStatus> {
     let pid = match o.get("pid") {
         None | Some(Value::Null) => None,
         Some(v) => Some(u32::try_from(v.as_u64().filter(|&p| p > 0)?).ok()?),
+    };
+    let mode = match o.get("thisDevice").and_then(|d| d.get("mode")) {
+        None => None,
+        Some(v) => Some(serde_json::from_value(v.clone()).ok()?),
     };
     let retry_at = opt_string(o, "retryAt")?;
     let retry_at_ms = match &retry_at {
@@ -138,6 +145,7 @@ fn run_status(exit: i32, o: &Map<String, Value>) -> Option<RunStatus> {
         allowlist,
         key_path: opt_string(o, "keyPath")?,
         config_path: opt_string(o, "configPath")?,
+        mode,
         managed_domains: o.get("managedDomains").map(|raw| {
             let view = domains::read_view(raw.clone()).unwrap_or_else(DomainView::unknown);
             if exit != 0 && view.active.is_some() { DomainView::unknown() } else { view }

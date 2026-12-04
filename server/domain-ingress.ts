@@ -3,7 +3,7 @@ import { createConnection, createServer, type Server, type Socket } from "node:n
 import { join } from "node:path";
 import { protectedDirectory } from "../src/domain-policy";
 import type { PublisherPrincipal } from "../src/domain-publisher";
-import { DOMAIN_COMMANDS, DOMAIN_COMMAND_UNAVAILABLE, DOMAIN_REQUEST_LIMIT as REQUEST_LIMIT, DOMAIN_RESPONSE_LIMIT as RESPONSE_LIMIT, type DomainVerb } from "../src/domain-protocol";
+import { DOMAIN_COMMANDS, DOMAIN_COMMAND_UNAVAILABLE, DOMAIN_REQUEST_LIMIT as REQUEST_LIMIT, DOMAIN_RESPONSE_LIMIT as RESPONSE_LIMIT, DOMAIN_VERBS, ROLE_VERBS, type DomainVerb } from "../src/domain-protocol";
 
 const SESSION_MS = 3000;
 const CAP = 4;
@@ -11,10 +11,11 @@ const REQUESTS_PER_MINUTE = 64;
 const REPLY_BUSY = Buffer.from('{"ok":false,"code":"limit"}\n');
 const ACCEPTED = Buffer.from("+");
 
-type RemoteIdentity = Extract<PublisherPrincipal, { role: "editor" | "proxy" }>;
+type RemoteIdentity = Extract<PublisherPrincipal, { role: "editor" | "proxy" }> |
+  { role: "joiner"; enrollment: string; epoch: number; slot?: undefined };
 export type RemoteOperation = DomainVerb;
 export const domainCommands = DOMAIN_COMMANDS;
-const verbs: readonly DomainVerb[] = ["inspect", "add", "remove", "begin", "receipt", "attest", "reconcile"];
+const verbs = DOMAIN_VERBS;
 
 export interface RoleIngress {
   readonly directory: string;
@@ -33,29 +34,37 @@ type Binding = {
 
 export function createDomainIngress(dispatch: (identity: RemoteIdentity, verb: RemoteOperation, body: Buffer) => unknown) {
   const bindings = new Set<Binding>();
-  const sockets = new Set<Socket>();
-  let window = performance.now();
-  let requests = 0;
+  // Admission is counted per Mac, across its role endpoints: one busy or hostile Mac (or an invite
+  // holder) cannot lock the others out of the authority.
+  type Budget = { sockets: Set<Socket>; window: number; requests: number };
+  const budgets = new Map<string, Budget>();
+  function budgetFor({ role, slot }: RemoteIdentity): Budget {
+    const key = role === "joiner" ? "joiner" : `slot:${slot ?? ""}`;
+    let budget = budgets.get(key);
+    if (!budget) budgets.set(key, budget = { sockets: new Set(), window: performance.now(), requests: 0 });
+    return budget;
+  }
   let firstEpoch = 0;
   let closing = false;
 
   function serve(socket: Socket, binding: Binding) {
     const { identity } = binding;
     if (closing || binding.stopped || identity.epoch < firstEpoch) return socket.destroy();
+    const budget = budgetFor(identity);
     binding.sockets.add(socket);
     socket.on("error", () => socket.destroy());
     const deadline = setTimeout(() => socket.destroy(), SESSION_MS);
     socket.once("close", () => {
       clearTimeout(deadline);
       binding.sockets.delete(socket);
-      sockets.delete(socket);
+      budget.sockets.delete(socket);
     });
     const now = performance.now();
-    if (now - window >= 60000) { window = now; requests = 0; }
-    if (requests >= REQUESTS_PER_MINUTE) return socket.end(REPLY_BUSY);
-    requests++;
-    if (sockets.size >= CAP) return socket.end(REPLY_BUSY);
-    sockets.add(socket);
+    if (now - budget.window >= 60000) { budget.window = now; budget.requests = 0; }
+    if (budget.requests >= REQUESTS_PER_MINUTE) return socket.end(REPLY_BUSY);
+    budget.requests++;
+    if (budget.sockets.size >= CAP) return socket.end(REPLY_BUSY);
+    budget.sockets.add(socket);
 
     // Reserve a shared slot before reading any verb or payload, across both role endpoints.
     const chunks: Buffer[] = [];
@@ -70,8 +79,7 @@ export function createDomainIngress(dispatch: (identity: RemoteIdentity, verb: R
       const input = Buffer.concat(chunks, bytes);
       const verb = verbs[input[0]!];
       const valid = verb && (verb === "inspect" ? bytes === 1 : bytes > 1);
-      const allowed = verb === "inspect" || (identity.role === "editor" ? verb === "add" || verb === "remove" || verb === "reconcile" :
-        verb === "begin" || verb === "receipt" || verb === "attest");
+      const allowed = verb && ROLE_VERBS[identity.role].has(verb);
       let response: string;
       try {
         response = JSON.stringify(valid && allowed ? dispatch(identity, verb, input.subarray(1)) : { ok: false, code: "unauthorized" }) + "\n";
@@ -114,7 +122,7 @@ export function createDomainIngress(dispatch: (identity: RemoteIdentity, verb: R
     const closed = Promise.withResolvers<void>();
     binding.stopped = closed.promise;
     for (const socket of binding.sockets) {
-      sockets.delete(socket);
+      budgetFor(binding.identity).sockets.delete(socket);
       socket.destroy();
     }
     // The binding is registered before listen(). Even an unresolved listen is drained.
@@ -126,8 +134,7 @@ export function createDomainIngress(dispatch: (identity: RemoteIdentity, verb: R
   async function retireBefore(epoch: number) {
     if (epoch <= firstEpoch) return;
     firstEpoch = epoch;
-    window = performance.now();
-    requests = 0;
+    for (const budget of budgets.values()) { budget.window = performance.now(); budget.requests = 0; }
     await Promise.all([...bindings].filter((bound) => bound.identity.epoch < epoch).map(stop));
   }
 
@@ -136,7 +143,7 @@ export function createDomainIngress(dispatch: (identity: RemoteIdentity, verb: R
     await Promise.all([...bindings].map(stop));
   }
 
-  return { bind, retireBefore, close, admittedCount: () => sockets.size };
+  return { bind, retireBefore, close, admittedCount: () => [...budgets.values()].reduce((sum, budget) => sum + budget.sockets.size, 0) };
 }
 
 // Runs as the authenticated sshd role, not as root. No request fields configure the

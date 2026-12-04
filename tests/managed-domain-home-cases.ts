@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
@@ -180,7 +180,7 @@ test("[domains C9] fixed role transport rejects wrong host pin, keys, oversize b
     const editor = readDomainRole(enrollment, f.config, "editor")!;
     const proxy = readDomainRole(enrollment, f.config, "proxy")!;
     const client = domainRoleClient("editor", editor, 250);
-    expect(await domainRoleClient("editor", { ...editor, hostKey: "SHA256:" + "A".repeat(43) }, 250).inspect()).toEqual(error("unavailable"));
+    expect(await domainRoleClient("editor", { ...editor, hostKey: "SHA256:" + "A".repeat(43) }, 250).inspect()).toEqual(error("host_key_mismatch"));
     expect(f.auth).toEqual([]);
     expect(await domainRoleClient("editor", { ...editor, key: proxy.key }, 250).inspect()).toEqual(error("unauthorized"));
     expect(await client.begin("unused")).toEqual(error("unauthorized"));
@@ -480,6 +480,303 @@ test("[domains C6] managed DNS cancels both outstanding DNS queries on abort", a
   abort.abort(new Error("revoked"));
   await expect(lookup).rejects.toThrow("revoked");
   expect(cancelled).toBe(1);
+});
+
+test("[domains C6] a failed DNS lookup keeps its reason, and one answering family is enough", async () => {
+  const fails = (code: string) => async (): Promise<string[]> => { throw Object.assign(new Error(code), { code }); };
+  const query = (resolve4: () => Promise<string[]>) => ({ resolve4, resolve6: fails("ENODATA"), cancel() {} });
+  const signal = new AbortController().signal;
+  await expect(resolveManagedHost("wikipedia.org", signal, query(fails("ECONNREFUSED")))).rejects.toThrow("ECONNREFUSED");
+  expect(await resolveManagedHost("wikipedia.org", signal, query(async () => ["8.8.8.8"]))).toEqual(["8.8.8.8"]);
+});
+
+test("[domains C6] a refused dial keeps its reason", async () => {
+  await expect(dialManagedAddress("127.0.0.1", await freePort())).rejects.toMatchObject({ code: "ECONNREFUSED" });
+});
+
+test("[domains C6] a run whose every request fails reports since when and why, until one works", async () => {
+  const f = await sshFixture(() => {});
+  const enrollment = f.enroll();
+  const noop = async () => error("unavailable");
+  const logged: unknown[] = [];
+  let broken = true;
+  let now = 0;
+  const managed = createManagedRun({ enrollment, pollMs: 10, now: () => now, log: (message, fields) => void logged.push([message, fields]), client: {
+    inspect: async () => ok({ epoch: EPOCH, proxyGeneration: GEN, active: INITIAL, activeForMs: 5000, lastRevision: 0,
+      state: "ready", pending: null, history: [] }),
+    begin: noop, receipt: noop, attest: noop, propose: noop, reconcile: noop,
+  }, resolve: async () => { if (broken) throw Object.assign(new Error("dns"), { code: "ECONNREFUSED" }); return ["8.8.8.8"]; }, dial: async () => pair()[0] });
+  const ask = async () => {
+    const [client, stream] = pair();
+    managed.handle(stream);
+    const head = new Promise<string>((resolve) => client.once("data", (b: Buffer) => resolve(b.toString())));
+    client.write("CONNECT wikipedia.org:443 HTTP/1.1\r\n\r\n");
+    const text = await head;
+    client.destroy();
+    return text;
+  };
+  try {
+    managed.onState("connected");
+    await until(() => readActiveHome(enrollment, process.pid) !== null);
+    for (let i = 0; i < 4; i++) expect(await ask()).toContain("502");
+    expect(managed.failing()).toBeNull();
+    expect(await ask()).toContain("502");
+    const { since: _since, ...rest } = managed.failing()!;
+    expect(rest).toEqual({ host: "wikipedia.org", error: "ECONNREFUSED", sites: [{ host: "wikipedia.org", error: "ECONNREFUSED" }] });
+    // A new connection starts clean, and an old failure says nothing about now.
+    managed.onState("reconnecting");
+    managed.onState("connected");
+    expect(managed.failing()).toBeNull();
+    await until(() => readActiveHome(enrollment, process.pid) !== null);
+    for (let i = 0; i < 5; i++) await ask();
+    expect(managed.failing()).not.toBeNull();
+    now += 11 * 60_000;
+    expect(managed.failing()).toBeNull();
+    // After it expired, one failure is a new run of failures, not the old one again.
+    const later = Date.now();
+    await until(() => readActiveHome(enrollment, process.pid) !== null);
+    expect(await ask()).toContain("502");
+    expect(managed.failing()).toBeNull();
+    for (let i = 0; i < 4; i++) await ask();
+    expect(Date.parse(managed.failing()!.since)).toBeGreaterThanOrEqual(later);
+    expect(logged).toContainEqual(["proxy request", { status: 502, host: "wikipedia.org", error: "ECONNREFUSED" }]);
+    broken = false;
+    expect(await ask()).toContain("200");
+    expect(managed.failing()).toBeNull();
+  } finally { setSystemTime(); await managed.stop(); await f.close(); }
+});
+
+test("[domains C6] failing sites are all named, follow a steady clock, and a site the run reaches again is dropped", async () => {
+  const f = await sshFixture(() => {});
+  const enrollment = f.enroll();
+  const noop = async () => error("unavailable");
+  let now = 0;
+  const broken = new Set(["wikipedia.org", "en.wikipedia.org"]);
+  const dialled: [string, number][] = [];
+  const tried: string[] = [];
+  let closed = 0;
+  const managed = createManagedRun({ enrollment, pollMs: 10, now: () => now, client: {
+    inspect: async () => ok({ epoch: EPOCH, proxyGeneration: GEN, active: INITIAL, activeForMs: 5000, lastRevision: 0,
+      state: "ready", pending: null, history: [] }),
+    begin: noop, receipt: noop, attest: noop, propose: noop, reconcile: noop,
+  }, resolve: async (host) => {
+    tried.push(host);
+    if (broken.has(host)) throw Object.assign(new Error("dns"), { code: "ECONNREFUSED" });
+    return ["192.168.0.1", "8.8.8.8"];
+  }, dial: async (address, port) => {
+    dialled.push([address, port]);
+    const [socket] = pair();
+    socket.once("close", () => closed++);
+    return socket;
+  } });
+  const ask = async (host: string) => {
+    const [client, stream] = pair();
+    managed.handle(stream);
+    const head = new Promise<string>((resolve) => client.once("data", (b: Buffer) => resolve(b.toString())));
+    client.write(`CONNECT ${host}:443 HTTP/1.1\r\n\r\n`);
+    expect(await head).toContain("502");
+    client.destroy();
+  };
+  const sites = () => managed.failing()?.sites.map((s) => s.host);
+  try {
+    managed.onState("connected");
+    await until(() => readActiveHome(enrollment, process.pid) !== null);
+    for (let i = 0; i < 3; i++) { await ask("wikipedia.org"); await ask("en.wikipedia.org"); }
+    expect(sites()).toEqual(["wikipedia.org", "en.wikipedia.org"]);
+    expect(managed.failing()).toMatchObject({ host: "en.wikipedia.org", error: "ECONNREFUSED" });
+    // The wall clock jumping a day changes nothing.
+    setSystemTime(Date.now() + 86_400_000);
+    expect(sites()).toHaveLength(2);
+    setSystemTime();
+    // No request comes, so the run tries the sites itself, on the checked address and port only.
+    broken.delete("en.wikipedia.org");
+    now += 31_000;
+    await until(() => sites()?.length === 1);
+    expect(sites()).toEqual(["wikipedia.org"]);
+    expect(managed.failing()).toMatchObject({ host: "wikipedia.org" });
+    expect(dialled).toEqual([["8.8.8.8", 443]]);
+    await until(() => closed === 1);
+    // A failed try does not keep the alarm alive.
+    now += 10 * 60_000;
+    expect(managed.failing()).toBeNull();
+    for (let i = 0; i < 5; i++) await ask("wikipedia.org");
+    broken.clear();
+    now += 31_000;
+    await until(() => managed.failing() === null);
+    const before = tried.length;
+    now += 31_000;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(tried.length).toBe(before);
+  } finally { setSystemTime(); await managed.stop(); await f.close(); }
+});
+
+// A run that fails on `sites`, with a server that can change the list like the real one does.
+async function failingRun(sites: string[], domains: string[]) {
+  const f = await sshFixture(() => {});
+  const enrollment = f.enroll();
+  const noop = async () => error("unavailable");
+  const s = { now: 0, list: { revision: 0, domains: INITIAL.domains }, down: false, inspected: () => {},
+    resolve: async (_host: string, _signal: AbortSignal): Promise<string[]> => [],
+    dial: async (_address: string, _port: number, _signal?: AbortSignal) => pair()[0] };
+  const managed = createManagedRun({ enrollment, pollMs: 10, now: () => s.now, client: {
+    inspect: async () => {
+      if (s.down) return error("unavailable");
+      const { list } = s;
+      s.inspected();
+      return ok({ epoch: EPOCH, proxyGeneration: GEN, active: list, activeForMs: 5000, lastRevision: list.revision,
+        state: "ready", pending: null, history: [], fleet: true });
+    },
+    begin: noop, receipt: noop, attest: noop, propose: noop, reconcile: noop,
+  }, resolve: (host, signal) => s.resolve(host, signal), dial: (a, p, signal) => s.dial(a, p, signal) });
+  const ask = async (host: string) => {
+    const [client, stream] = pair();
+    managed.handle(stream);
+    const head = new Promise<string>((resolve) => client.once("data", (b: Buffer) => resolve(b.toString())));
+    client.write(`CONNECT ${host}:443 HTTP/1.1\r\n\r\n`);
+    const text = await head;
+    client.destroy();
+    return text;
+  };
+  managed.onState("connected");
+  await until(() => readActiveHome(enrollment, process.pid) !== null);
+  if (domains.length) {
+    s.list = { revision: 1, domains };
+    await until(() => readActiveHome(enrollment, process.pid)?.revision === 1);
+  }
+  for (let i = 0; i < 6; i++) expect(await ask(sites[i % sites.length]!)).toContain("502");
+  return Object.assign(s, { managed, ask, enrollment, close: async () => { await managed.stop(); await f.close(); } });
+}
+
+test("[domains C6] removing a site ends the run's own try there before the removal counts", async () => {
+  for (const stage of ["lookup", "dial"] as const) {
+    const s = await failingRun(["wikipedia.org"], ["mozilla.org", "wikipedia.org"]);
+    let signal: AbortSignal | undefined;
+    let dials = 0;
+    const held = Promise.withResolvers<void>();
+    const wait = async <T>(given: AbortSignal, value: T) => { signal = given; await held.promise; return value; };
+    s.resolve = (_host, given) => stage === "lookup" ? wait(given, ["8.8.8.8"]) : Promise.resolve(["8.8.8.8"]);
+    s.dial = (_a, _p, given) => { dials++; return stage === "dial" ? wait(given!, pair()[0]) : Promise.resolve(pair()[0]); };
+    try {
+      s.now += 31_000;
+      await until(() => signal !== undefined);
+      s.list = { revision: 2, domains: ["mozilla.org"] };
+      await until(() => signal!.aborted);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(readActiveHome(s.enrollment, process.pid)?.revision).not.toBe(2);
+      held.resolve();
+      await until(() => readActiveHome(s.enrollment, process.pid)?.revision === 2);
+      expect(dials).toBe(stage === "dial" ? 1 : 0);
+      // Off the list, it is never tried again.
+      s.now += 31_000;
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(dials).toBe(stage === "dial" ? 1 : 0);
+    } finally { held.resolve(); await s.close(); }
+  }
+});
+
+test("[domains C6] the run's own try needs open traffic and ends with the connection; at most 8 sites are kept", async () => {
+  const s = await failingRun(["a", "b", "c", "d", "e", "f"].map((n) => `${n}.wikipedia.org`), []);
+  let signal: AbortSignal | undefined;
+  const tried: string[] = [];
+  s.resolve = (host, given) => { tried.push(host); signal = given; return new Promise((_, no) => given.addEventListener("abort", () => no(new Error("stopped")))); };
+  try {
+    s.now += 31_000;
+    await until(() => signal !== undefined);
+    s.managed.onState("reconnecting");
+    expect(signal!.aborted).toBe(true);
+    s.down = true;
+    s.resolve = async (host) => { tried.push(host); return []; };
+    s.managed.onState("connected");
+    const before = tried.length;
+    s.now += 31_000;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(tried.length).toBe(before);
+    s.down = false;
+    await until(() => readActiveHome(s.enrollment, process.pid) !== null);
+    for (let i = 0; i < 12; i++) await s.ask(`s${i}.wikipedia.org`);
+    expect(s.managed.failing()!.sites.map((x) => x.host)).toEqual([4, 5, 6, 7, 8, 9, 10, 11].map((i) => `s${i}.wikipedia.org`));
+  } finally { await s.close(); }
+});
+
+test("[domains C6] while a new list is not confirmed yet, the run tries no site itself", async () => {
+  const s = await failingRun(["wikipedia.org"], []);
+  let tried = 0;
+  s.resolve = async () => { tried++; return []; };
+  try {
+    // The new list is taken over, and the server then goes silent before it is confirmed.
+    s.list = { revision: 1, domains: ["mozilla.org", "wikipedia.org"] };
+    s.inspected = () => { s.down = true; };
+    await until(() => s.down);
+    await until(() => readActiveHome(s.enrollment, process.pid) === null);
+    expect(await s.ask("wikipedia.org")).toContain("403");
+    s.now += 31_000;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(s.managed.failing()).not.toBeNull();
+    expect(tried).toBe(0);
+  } finally { await s.close(); }
+});
+
+test("[domains C6] a site that works again is dropped while another keeps failing", async () => {
+  const s = await failingRun(["a.wikipedia.org", "b.wikipedia.org"], []);
+  const held = Promise.withResolvers<void>();
+  let trying = false;
+  s.resolve = async (host) => {
+    if (host.startsWith("b.")) return [];
+    trying = true;
+    await held.promise;
+    return ["8.8.8.8"];
+  };
+  try {
+    s.now += 31_000;
+    await until(() => trying);
+    s.now += 10;
+    expect(await s.ask("b.wikipedia.org")).toContain("502");
+    held.resolve();
+    await until(() => s.managed.failing()?.sites.length === 1);
+    expect(s.managed.failing()!.host).toBe("b.wikipedia.org");
+  } finally { held.resolve(); await s.close(); }
+});
+
+test("[domains C6] the run's own try never reaches a home address, and stop ends it", async () => {
+  const f = await sshFixture(() => {});
+  const enrollment = f.enroll();
+  const noop = async () => error("unavailable");
+  let now = 0;
+  let answer: string[] | "hang" = [];
+  let hung: AbortSignal | undefined;
+  const dialled: string[] = [];
+  const managed = createManagedRun({ enrollment, pollMs: 10, now: () => now, client: {
+    inspect: async () => ok({ epoch: EPOCH, proxyGeneration: GEN, active: INITIAL, activeForMs: 5000, lastRevision: 0,
+      state: "ready", pending: null, history: [] }),
+    begin: noop, receipt: noop, attest: noop, propose: noop, reconcile: noop,
+  }, resolve: async (_host, signal) => {
+    if (answer !== "hang") return answer;
+    hung = signal;
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("stopped"))));
+  }, dial: async (address) => { dialled.push(address); return pair()[0]; } });
+  try {
+    managed.onState("connected");
+    await until(() => readActiveHome(enrollment, process.pid) !== null);
+    for (let i = 0; i < 5; i++) {
+      const [client, stream] = pair();
+      managed.handle(stream);
+      const head = new Promise((resolve) => client.once("data", resolve));
+      client.write("CONNECT wikipedia.org:443 HTTP/1.1\r\n\r\n");
+      await head;
+      client.destroy();
+    }
+    expect(managed.failing()).not.toBeNull();
+    answer = ["127.0.0.1", "10.0.0.1", "fd00::1"];
+    now += 31_000;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(dialled).toEqual([]);
+    expect(managed.failing()).not.toBeNull();
+    answer = "hang";
+    now += 31_000;
+    await until(() => hung !== undefined);
+    await managed.stop();
+    expect(hung!.aborted).toBe(true);
+  } finally { await managed.stop(); await f.close(); }
 });
 
 test("[domains C11] [domains C12] active needs both matching bytes and unexpired local evidence", async () => {

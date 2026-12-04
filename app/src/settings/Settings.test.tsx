@@ -13,7 +13,7 @@ async function open(snap: Snapshot | null | "never", opts: { view?: View; answer
 }
 
 const STOPS = ["This Mac", "Server", "Tunnel port", "Domains"];
-const TAB_NAMES = ["Status", "Server", "Domains", "General"];
+const TAB_NAMES = ["Status", "Server", "Domains", "Devices", "General"];
 
 /** The word under each stop, from the route strip. */
 function stopWords() {
@@ -24,7 +24,7 @@ function stopWords() {
 }
 
 describe("route strip and tabs", () => {
-  it("[tray-app C57] shows the four stops before the tablist with its four tabs, in order", async () => {
+  it("[tray-app C57] shows the four stops before the tablist with its five tabs, in order", async () => {
     const { container } = await open(snapshot());
     const strip = screen.getByRole("list", { name: /Checks, from this Mac outward/ });
     const stops = within(strip).getAllByRole("listitem").map((li) => li.textContent ?? "");
@@ -190,6 +190,8 @@ describe("Set Up view", () => {
     const { container } = await open(notSetUp(), { view: "setup" });
     const titles = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
     expect(titles).toEqual([
+      "Join existing server",
+      "Or set up a new server",
       "1. Create a dedicated key on this Mac",
       "2. Prepare the server (once, as root)",
       "3. Write the config on this Mac",

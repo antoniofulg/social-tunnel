@@ -38,6 +38,11 @@ test("[tray-app C1] status --json adds server.user, server.hostKey, keyPath and 
     domains: 3,
     keyPath: files.keyPath,
     allowlist: ["instagram.com", "facebook.com", "threads.net"],
+    // Multi-Mac fields: always present, empty when no managed server is enrolled.
+    thisDevice: { id: null, name: null, slot: null, port: 8888, role: null, priority: null, state: null, mode: "active" },
+    peers: [],
+    activeRoute: null,
+    vps: { managed: false, reachable: false, error: null, route: null, domains: null },
   });
   expect(files.keyPath.startsWith("/")).toBe(true);
 

@@ -8,7 +8,8 @@ import type { Manifest } from "../server/domain-linux-platform";
 // Include the installed entrypoint in the normal TypeScript proof as well.
 import type {} from "../server/domain-linux-supervisor";
 
-const MANIFEST: Pick<Manifest, "enrollment" | "proxyPort" | "sshPort" | "profile" | "witness" | "forward" | "probe" | "epochs"> = {
+const MANIFEST: Pick<Manifest, "enrollment" | "proxyPort" | "sshPort" | "profile" | "witness" | "probe"> &
+  { forward: Manifest["profile"]; epochs: { epoch: number; generation: string; editor: Manifest["profile"]; receipt: Manifest["profile"] }[] } = {
   enrollment: "rejection-fixture", proxyPort: 18883, sshPort: 22183,
   profile: { user: "st_chrome", uid: 41001, gid: 41001 },
   witness: { user: "st_witness", uid: 41002, gid: 41002 },

@@ -149,6 +149,41 @@ test("[C48] with no live run the forward hop requests the forward and then cance
   ]);
 });
 
+test("[C49] the egress hop blames the running tunnel only when doctor itself reaches the site that fails there", async () => {
+  const env = await locked();
+  const since = new Date(Date.now() - 60_000).toISOString();
+  const state = (failing: unknown) => writeFileSync(env.statePath, JSON.stringify({ ...liveState(env), failing }));
+  const host = `www.${env.config.domains[0]}`;
+  state({ since, host, error: "ECONNREFUSED" });
+  const stuck = await doctor(env.path, seams().io);
+  expect(stuck.code).toBe(10);
+  expect(stuck.hop("egress")).toMatchObject({ ok: false, skipped: false });
+  for (const text of [since, host, "ECONNREFUSED"]) expect(stuck.hop("egress").detail).toContain(text);
+  // The site is down for doctor too, or is not on the list: the tunnel is not to blame.
+  const down = seams();
+  expect((await doctor(env.path, { ...down.io, resolve: async (name) => name === host ? [] : down.io.resolve!(name) })).hop("egress")).toMatchObject({ ok: true });
+  state({ since, host: "example.org", error: "ECONNREFUSED" });
+  const other = seams();
+  expect((await doctor(env.path, other.io)).hop("egress")).toMatchObject({ ok: true });
+  expect(other.lookups).not.toContain("example.org");
+  state(null);
+  expect((await doctor(env.path, seams().io)).hop("egress")).toMatchObject({ ok: true });
+});
+
+test("[C49] the egress hop tries every site that fails, not only the last one, and only sites on the list", async () => {
+  const env = await locked();
+  const since = new Date().toISOString();
+  const [stuck, down] = [`www.${env.config.domains[0]}`, `m.${env.config.domains[0]}`];
+  writeFileSync(env.statePath, JSON.stringify({ ...liveState(env), failing: { since, host: down, error: "ETIMEDOUT",
+    sites: [{ host: stuck, error: "ECONNREFUSED" }, { host: "example.org", error: "x" }, { host: down, error: "ETIMEDOUT" }] } }));
+  const io = seams();
+  const { code, hop } = await doctor(env.path, { ...io.io, resolve: async (name) => name === down ? [] : io.io.resolve!(name) });
+  expect(code).toBe(10);
+  for (const text of [stuck, "ECONNREFUSED"]) expect(hop("egress").detail).toContain(text);
+  expect(hop("egress").detail).not.toContain(down);
+  expect(io.lookups).not.toContain("example.org");
+});
+
 test("[C49] the egress hop resolves the first domain and connects on 443, and an unreachable host fails within the timeout", async () => {
   const domains = (c: Record<string, any>) => (c.domains = ["linkedin.com", "instagram.com"]);
   const reachable = seams();

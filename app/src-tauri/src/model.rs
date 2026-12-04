@@ -1,6 +1,7 @@
 //! Pure mapping from status, doctor result, ownership, downtime and the clock to the tray image and
 //! menu (plan criteria 13-30, 87). Times are ms since the epoch.
 
+use crate::devices::{DeviceMode, FleetView};
 use crate::status::{RunStatus, StatusRead};
 use serde::Serialize;
 
@@ -14,6 +15,8 @@ pub const DOMAIN_ROWS: usize = 10;
 #[serde(rename_all = "camelCase")]
 pub enum TrayImage {
     NotSetUp,
+    /// Set up and fine here, but nothing confirms that a Mac is routing.
+    Idle,
     Connected,
     Reconnecting,
     Disconnected,
@@ -119,6 +122,8 @@ pub struct Inputs<'a> {
     pub now: i64,
     pub checking: bool,
     pub open_at_login: bool,
+    /// The enrolled Macs at the last successful poll; None for a single-Mac server.
+    pub fleet: Option<&'a FleetView>,
 }
 
 /// Cuts a row to 59 characters plus `…` when it is longer than 60.
@@ -160,6 +165,8 @@ pub fn hop_rows(hop: &str, exit: i32, last: Option<&RunStatus>) -> Option<[Strin
         ),
         ("lockdown", 10) => ("Lock-down: the server did not answer".into(), "Fix: run the check again".into()),
         ("egress", 10) => (format!("This Mac: no internet connection to {domain}"), "Fix: check this Mac's internet and DNS".into()),
+        ("authority", _) => ("Server: the Mac list is unavailable".into(), "Fix: open Settings for the full fix".into()),
+        ("route", 10) => ("No enrolled Mac is routing".into(), "Fix: set one Mac at home to Active".into()),
         ("domain", 12) => ("Domains: the host is not on the list".into(), "Fix: add it only if it should use home".into()),
         _ => return None,
     };
@@ -169,6 +176,7 @@ pub fn hop_rows(hop: &str, exit: i32, last: Option<&RunStatus>) -> Option<[Strin
 #[derive(PartialEq)]
 enum Layout {
     Connected,
+    Monitor,
     Reconnecting,
     Disconnected,
     BlockedPort,
@@ -202,6 +210,7 @@ pub fn view(tracker: &Tracker, i: &Inputs) -> TrayModel {
         Some(r) if r.exit == 13 => Layout::BlockedKey,
         Some(_) if lockdown => Layout::Lockdown,
         Some(r) if r.exit == 11 => Layout::BlockedPort,
+        Some(r) if r.exit == 0 && r.state == "monitor" => Layout::Monitor,
         Some(r) if r.exit == 0 => Layout::Connected,
         Some(r) => {
             let retrying = matches!(r.state.as_str(), "connecting" | "reconnecting")
@@ -219,7 +228,18 @@ pub fn view(tracker: &Tracker, i: &Inputs) -> TrayModel {
 
     let mut menu = Vec::new();
     let (image, title) = match layout {
+        // The tunnel is up, but no Mac answers for the route: neither healthy nor a fault of this Mac.
+        Layout::Connected if i.fleet.is_some_and(|f| f.routing().is_none()) => (TrayImage::Idle, "Connected, not routing"),
         Layout::Connected => (TrayImage::Connected, "Connected"),
+        // This Mac carries nothing, so the icon shows the fleet: routed elsewhere, down, or no fleet to judge.
+        Layout::Monitor => (
+            match i.fleet {
+                Some(fleet) if fleet.routing().is_some() => TrayImage::Connected,
+                Some(_) => TrayImage::Disconnected,
+                None => TrayImage::Idle,
+            },
+            "Monitor only",
+        ),
         Layout::Reconnecting => (TrayImage::Reconnecting, "Reconnecting…"),
         Layout::Disconnected => (TrayImage::Disconnected, "Disconnected"),
         Layout::BlockedPort => (TrayImage::Blocked, "Blocked at the server"),
@@ -255,7 +275,15 @@ pub fn view(tracker: &Tracker, i: &Inputs) -> TrayModel {
         Layout::BlockedPort => menu.extend(hop_rows("forward", 11, run).unwrap().iter().map(info)),
         Layout::BlockedKey => menu.extend(hop_rows("ssh_auth", 13, run).unwrap().iter().map(info)),
         Layout::Lockdown => menu.extend(hop_rows("lockdown", 14, run).unwrap().iter().map(info)),
+        Layout::Monitor => menu.push(info("This Mac carries no traffic.")),
         Layout::Connected => {}
+    }
+    if let Some(fleet) = i.fleet {
+        menu.push(info(match fleet.routing() {
+            Some(d) if fleet.active_proven => format!("Routing through {}", d.name),
+            Some(d) => format!("Routing through {}, not confirmed yet", d.name),
+            None => "No Mac is routing. Chosen domains fail.".into(),
+        }));
     }
     if let Some(pid) = external {
         menu.push(info(format!("Managed outside the app (pid {pid}).")));
@@ -278,6 +306,8 @@ pub fn view(tracker: &Tracker, i: &Inputs) -> TrayModel {
                 }
             }
         }
+    } else if layout == Layout::Monitor {
+        // The list belongs to the Mac that routes; nothing here is paused or unverified.
     } else if run.or(last).is_some_and(|r| r.managed_domains.is_some()) {
         menu.push(info("Managed domain routing isn't verified."));
     } else if let Some(n) = last.map(|r| r.domains) {
@@ -286,6 +316,30 @@ pub fn view(tracker: &Tracker, i: &Inputs) -> TrayModel {
         } else {
             format!("{n} domains paused. Nothing goes direct.")
         }));
+    }
+    if let Some(fleet) = i.fleet {
+        menu.push(Entry::Separator);
+        menu.push(info("Macs"));
+        for d in &fleet.devices {
+            // The name is cut first, so the role and state always show.
+            let tail = format!("{} · {} · port {} · {}", if d.this_mac { " (this Mac)" } else { "" }, d.role.name(), d.port, d.state.name());
+            let room = ROW_MAX.saturating_sub(tail.chars().count());
+            let name: String = if d.name.chars().count() > room {
+                d.name.chars().take(room.saturating_sub(1)).chain(std::iter::once('…')).collect()
+            } else {
+                d.name.clone()
+            };
+            menu.push(info(format!("{name}{tail}")));
+        }
+    }
+    if layout == Layout::Connected && run.is_some_and(|r| r.mode == Some(DeviceMode::Monitor)) {
+        menu.push(info("Monitor only is not applied yet."));
+    }
+    if let Some(mode) = run.and_then(|r| r.mode) {
+        menu.push(Entry::Separator);
+        for (id, text, value) in [("mode_active", "Active / Fallback", DeviceMode::Active), ("mode_monitor", "Monitor Only", DeviceMode::Monitor)] {
+            menu.push(Entry::Check { id: id.into(), text: text.into(), checked: mode == value });
+        }
     }
     menu.push(Entry::Separator);
     let has_fix = i.doctor.and_then(Doctor::first_failing).is_some_and(|h| !h.fix.is_empty());
@@ -299,7 +353,7 @@ pub fn view(tracker: &Tracker, i: &Inputs) -> TrayModel {
     } else {
         action("run_check", "Run Check", true, None)
     });
-    if external.is_none() {
+    if external.is_none() && layout != Layout::Monitor {
         menu.push(action("reconnect", "Reconnect", true, None));
     }
     menu.push(action("settings", "Settings…", true, Some("CmdOrCtrl+,")));
