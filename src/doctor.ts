@@ -343,7 +343,7 @@ export async function runDoctor(
         const tried = run.pid === null || !run.failing ? [] : (run.failing.sites ?? [run.failing]).map(({ host, error }) => ({ host: normalizeHost(host), error }))
           .filter((site): site is { host: string; error: string } => !!site.host && isAllowed(site.host, served));
         const works = await Promise.all(tried.map((site) => reaches(site.host)));
-        const stuck = tried.findLast((_, i) => works[i]);
+        const stuck = tried.filter((_, i) => works[i]).at(-1);
         if (run.failing && stuck) {
           return fail(`the running tunnel (pid ${run.pid}) cannot reach ${stuck.host}, but this check can; its requests fail since ${run.failing.since}, the last there with ${stuck.error}`,
             "Note the error above, then restart social-tunnel.", EXIT.down);
