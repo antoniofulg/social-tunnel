@@ -4,7 +4,7 @@ import { Client } from "ssh2";
 import type { Config } from "./config";
 import { DEFAULTS } from "./defaults";
 import type { Log } from "./log";
-import { writeState, type State, type TunnelState } from "./state";
+import { writeState, type Failing, type State, type TunnelState } from "./state";
 
 export type ConnectFailure = "host_key_mismatch" | "auth_failed" | "unreachable";
 
@@ -107,7 +107,7 @@ export interface TunnelOptions extends ConnectOptions {
   schedule?: (fn: () => void, ms: number) => () => void;
   heartbeatMs?: number;
   // Since when the latest requests all fail, or null.
-  failing?: () => { since: string; host: string; error: string } | null;
+  failing?: () => Failing | null;
   // Called on every heartbeat, after state.json is rewritten.
   onHeartbeat?: () => void;
   backoffMs?: readonly number[];
