@@ -62,11 +62,12 @@ export function allowedTarget(raw: unknown, routes: readonly string[]): URL | nu
 }
 
 // Page content is untrusted. Control, bidirectional and tag characters can hide instructions from a
-// person reading the same text, so none of them leaves the service, and neither do zero-width
-// characters. A line break becomes " | ".
+// person reading the same text. No control, format, private-use or unassigned character leaves the
+// service, nor a variation selector or a blank filler. A line break becomes " | ".
 export function clean(value: unknown, max: number): string {
   if (typeof value !== "string") return "";
-  return value.replace(/[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]|[\u{E0000}-\u{E007F}]/gu, (c) => c === "\n" || c === "\r" ? "\n" : "")
+  return value.replace(/\r\n?|[\u2028\u2029]/g, "\n")
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2800\u3164\uFE00-\uFE0F\uFFA0\u{E0100}-\u{E01EF}]/gu, (c) => c === "\n" ? c : "")
     .split("\n").map((line) => line.trim()).filter(Boolean).join(" | ")
     .slice(0, max);
 }

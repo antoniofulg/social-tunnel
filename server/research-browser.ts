@@ -14,6 +14,7 @@ const PAGE = `(() => ({
   title: String(document.title || ""),
   text: String(document.body ? document.body.innerText : "").slice(0, ${LIMITS.pageChars}),
   path: location.pathname,
+  href: location.href,
   password: !!document.querySelector('input[type="password"]'),
 }))()`;
 // Ad Library cards carry no stable markup, so each is found by its "Library ID" line and read as text.
@@ -46,7 +47,7 @@ const ADS = `(() => {
     if (ads.length >= ${LIMITS.ads}) break;
   }
   const total = /~?\\s*([\\d.,]+)\\s+(?:results|resultados)/i.exec(String(document.body ? document.body.innerText : "").slice(0, 20000));
-  return { ads, total: total ? total[1] : "", path: location.pathname, password: !!document.querySelector('input[type="password"]') };
+  return { ads, total: total ? total[1] : "", path: location.pathname, href: location.href, password: !!document.querySelector('input[type="password"]') };
 })()`;
 export const SCRIPTS = { scroll: SCROLL, page: PAGE, ads: ADS } as const;
 const FIXED_SCRIPTS = new Set<string>(Object.values(SCRIPTS));
@@ -126,8 +127,9 @@ export function openResearchBrowser(options: BrowserOptions) {
     const filtered = await send("Fetch.enable", { patterns: [{ urlPattern: "*" }] }, sessionId);
     // A target that cannot be filtered may not run at all.
     if (!filtered) { void send("Target.closeTarget", { targetId: info.targetId }); return; }
-    await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sessionId);
-    await send("Runtime.runIfWaitingForDebugger", {}, sessionId);
+    // Its own workers and frames must be caught too, or it may not run either.
+    if (!(await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sessionId)) ||
+        !(await send("Runtime.runIfWaitingForDebugger", {}, sessionId))) { void send("Target.closeTarget", { targetId: info.targetId }); return; }
     if (info.type === "page" && typeof info.targetId === "string") { sessions.set(info.targetId, sessionId); announced(); }
   }
 
@@ -212,6 +214,10 @@ export function openResearchBrowser(options: BrowserOptions) {
       const result = await send("Runtime.evaluate", { expression: SCRIPTS[read], returnByValue: true }, mine.sessionId);
       const value = result?.result?.value;
       if (mine.poisoned || typeof value !== "object" || value === null) return { kind: "internal" };
+      // What was read must be a page on the list: not Chrome's own error page, and not where a script moved the tab.
+      let here = false;
+      try { here = typeof value.href === "string" && /^https:/i.test(value.href) && options.allowed(value.href); } catch {}
+      if (!here) return { kind: "off_list" };
       return { kind: "ok", value };
     } finally {
       if (mine.targetId) { await send("Target.closeTarget", { targetId: mine.targetId }); sessions.delete(mine.targetId); }

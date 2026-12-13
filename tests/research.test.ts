@@ -7,7 +7,7 @@ import { renderDomainPolicy } from "../src/domain-policy";
 import { CDP_METHODS, openResearchBrowser, SCRIPTS } from "../server/research-browser";
 import { allowedUrl, EXIT_CODE, LIMITS, parseServedPolicy, type Outcome } from "../server/research-core";
 import { createResearchService } from "../server/research-service";
-import { chromeLaunch, researchCli, resetProfile } from "../server/research";
+import { chromeLaunch, researchCli, researchRuntime, resetProfile } from "../server/research";
 import { serveResearchMcp } from "../server/research-mcp";
 import { tmp } from "./helpers";
 
@@ -25,6 +25,7 @@ interface Scene {
   workerFilterFails?: boolean;
   // The first document is a 403 check page that reloads itself into this status and origin.
   reload?: { status: number; remote?: [string, number] };
+  childAttachFails?: boolean;
 }
 
 // A Chrome that speaks the CDP pipe and plays one scripted page per navigation.
@@ -84,7 +85,8 @@ function fakeChrome(scene: () => Scene = () => ({})) {
       } else if (method === "Page.navigate") void navigate(id, params.url, sessionId, `T${sessionId.slice(1)}`);
       else if (method === "Fetch.continueRequest" || method === "Fetch.failRequest") { waiting.get(params.requestId)?.(method === "Fetch.continueRequest"); reply(); }
       else if (method === "Fetch.enable" && sessionId?.startsWith("W") && scene().workerFilterFails) emit({ id, sessionId, error: { message: "no Fetch here" } });
-      else if (method === "Runtime.evaluate") reply({ result: { value: params.expression === SCRIPTS.scroll ? true : scene().value ?? { title: "T", text: "hello", path: new URL(current).pathname, password: false } } });
+      else if (method === "Target.setAutoAttach" && sessionId && scene().childAttachFails) emit({ id, sessionId, error: { message: "no auto-attach here" } });
+      else if (method === "Runtime.evaluate") reply({ result: { value: params.expression === SCRIPTS.scroll ? true : { href: current, ...(scene().value ?? { title: "T", text: "hello", path: new URL(current).pathname, password: false }) } } });
       else reply();
     }
   });
@@ -120,14 +122,14 @@ test("[RT15] page_text returns bounded text from offset, flagged untrusted", asy
 });
 
 test("[RT16] every returned string is free of control, bidi and tag characters", async () => {
-  const dirty = "a\u0000b\u0007c\u001b[31md\u007fe\u0085f\u202Eg\u2066h\u2069i\u200Fj\u{E0041}\u{E007F}k\u200B\u2060\u00AD\nl\r\n\tm";
-  const forbidden = /[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]|[\u{E0000}-\u{E007F}]/u;
+  const dirty = "a\u0000b\u0007c\u001b[31md\u007fe\u0085f\u202Eg\u2066h\u2069i\u200Fj\u{E0041}\u{E007F}k\u2028x\uFE0F\u3164\u2800\u034F\u206A\uFFF9\u{E0101}\uE000\u200B\u2060\u00AD\nl\r\n\tm";
+  const forbidden = /[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF\u2028\u2029\u034F\u2800\u3164\uFE00-\uFE0F\uE000-\uF8FF\uFFF9-\uFFFB]|[\u{E0100}-\u{E01EF}]|[\u{E0000}-\u{E007F}]/u;
   let value: Json = { title: dirty, text: dirty, path: "/p", password: false };
   const r = rig(() => ({ value }));
   const page = await r.service.pageText({ url: "https://www.instagram.com/p" });
   expect(page.outcome).toBe("ok");
   for (const field of [page.title, page.text]) expect(forbidden.test(field as string)).toBe(false);
-  expect(page.text).toBe("abc[31mdefghijk | l | m");
+  expect(page.text).toBe("abc[31mdefghijk | x | l | m");
   r.later();
   value = { ads: [{ id: "1234567890", page_name: dirty, started: dirty, platforms: [dirty], text: dirty, link_domain: dirty }], total: dirty, path: "/ads/library/", password: false };
   const ads = await r.service.adLibrarySearch({ query: "tenis", country: "BR" });
@@ -176,6 +178,48 @@ test("[RT19] the request filter fails every non-https, non-443, literal or off-l
   await new Promise((done) => setTimeout(done, 100));
   expect(strict.chrome.sent.some((m) => m.method === "Target.closeTarget" && String(m.params.targetId).startsWith("worker-"))).toBe(true);
   expect(strict.chrome.sent.some((m) => m.method === "Runtime.runIfWaitingForDebugger" && m.sessionId?.startsWith("W"))).toBe(false);
+});
+
+test("[RT19] the running service binds the filter to the served policy and reads only a listed page", async () => {
+  const root = tmp();
+  const policyFile = join(tmp(), "social-tunnel.json");
+  writeFileSync(policyFile, POLICY);
+  let scene: Scene = { requests: [{ url: "https://evil.example/x.js" }, { url: "http://127.0.0.1:3000/admin" }, { url: "https://static.fbcdn.net/a.js" }] };
+  const chrome = fakeChrome(() => scene);
+  const runtime = researchRuntime({ root, policyFile, launch: () => ({ input: chrome.input, output: chrome.output, kill() {} }), log() {}, onLost() {} });
+  expect((await runtime.service.pageText({ url: "https://www.instagram.com/p" })).outcome).toBe("ok");
+  expect(chrome.verdicts.map((v) => [v.url, v.allowed])).toEqual([["https://www.instagram.com/p", true], ["https://evil.example/x.js", false],
+    ["http://127.0.0.1:3000/admin", false], ["https://static.fbcdn.net/a.js", true]]);
+  // The list is read again for every request: once the policy is gone, nothing passes.
+  writeFileSync(policyFile, "{}");
+  expect(await runtime.service.pageText({ url: "https://www.instagram.com/p" })).toEqual({ outcome: "tunnel_down" });
+  runtime.stop();
+
+  // A tab that ended on Chrome's error page, or anywhere off the list, is not returned as content.
+  for (const href of ["chrome-error://chromewebdata/", "https://evil.example/p", "http://www.instagram.com/p", "about:blank", undefined]) {
+    const r = rig(() => ({ value: { href, title: "T", text: "This site can't be reached", path: "/p", password: false } }));
+    expect([href, await r.service.pageText({ url: "https://www.instagram.com/p" })]).toEqual([href, { outcome: "not_allowlisted" }]);
+  }
+  // A page target whose own children cannot be caught is closed, never navigated.
+  const strict = rig(() => ({ childAttachFails: true }));
+  expect(await strict.service.pageText({ url: "https://www.instagram.com/p" })).toEqual({ outcome: "internal" });
+  expect(strict.chrome.navigations()).toEqual([]);
+});
+
+test("[RT23] the running service empties the profile when it starts and when it stops", () => {
+  const root = tmp();
+  mkdirSync(join(root, "profile", "Default"), { recursive: true });
+  writeFileSync(join(root, "profile", "Default", "Cookies"), "sid=COOKIE-MARK");
+  const chrome = fakeChrome();
+  let seen: string[] | null = null;
+  let killed = false;
+  const runtime = researchRuntime({ root, policyFile: join(root, "none"), log() {}, onLost() {},
+    launch: (spec) => { seen = readdirSync(root); expect(spec.args).toContain(`--user-data-dir=${join(root, "profile")}`); return { input: chrome.input, output: chrome.output, kill() { killed = true; } }; } });
+  // Emptied before the browser is launched.
+  expect(seen as string[] | null).toEqual([]);
+  writeFileSync(join(root, "left-by-this-run"), "sid=COOKIE-MARK");
+  runtime.stop();
+  expect([killed, readdirSync(root)]).toEqual([true, []]);
 });
 
 test("[RT20] a failing request filter fails closed", async () => {
@@ -437,6 +481,8 @@ test("[RT31] a login wall answers login_required with no page text", async () =>
   }
   const ads = rig(() => ({ value: { ads: [], total: "", path: "/login/", password: true } }));
   expect(await ads.service.adLibrarySearch({ query: "tenis", country: "BR" })).toEqual({ outcome: "login_required" });
+  const rows = rig(() => ({ value: { ads: [{ id: "1234567890", page_name: "P", started: "", platforms: [], text: "t", link_domain: "" }], total: "1", path: "/ads/library/", password: true } }));
+  expect((await rows.service.adLibrarySearch({ query: "tenis", country: "BR" })).outcome).toBe("ok");
   // A long page that merely carries a login box in its header is content.
   const content = rig(() => ({ value: { title: "Brand", text: "x".repeat(1500), path: "/somebrand/", password: true } }));
   expect((await content.service.pageText({ url: "https://www.instagram.com/somebrand/" })).outcome).toBe("ok");

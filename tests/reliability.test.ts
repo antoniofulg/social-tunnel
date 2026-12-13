@@ -24,7 +24,7 @@ case "$1" in
   *) echo "unexpected systemctl $*" >> "$d/calls"; exit 64 ;;
 esac
 `, { mode: 0o755 });
-  writeFileSync(join(dir, "pgrep"), `#!/bin/bash\n[[ -e "${dir}/reprovisioning" ]]\n`, { mode: 0o755 });
+  writeFileSync(join(dir, "pgrep"), `#!/bin/bash\n# Only root's processes count: any user can name a process.\n[[ "$1 $2" == "-u 0" && -e "${dir}/reprovisioning" ]]\n`, { mode: 0o755 });
   const set = (unit: string, state: string) => writeFileSync(join(dir, `state-${unit}`), state);
   for (const [unit, state] of Object.entries({ [A]: "failed", [U]: "active", ...states })) set(unit, state);
   writeFileSync(join(dir, "status"), status);
@@ -213,6 +213,12 @@ test("[RT10] the consumer probe runs one fixed HEAD as itself and one as the con
   for (const arg of ["--uid=ag-385f9c3d", "--slice=agents-20007.slice", "--wait", "--collect", "--property=RuntimeMaxSec=30", "--", "curl", "--head",
     "http://127.0.0.1:8888", "https://www.instagram.com/"]) expect(run.args).toContain(arg);
   expect(run.args.indexOf("--")).toBeLessThan(run.args.indexOf("curl"));
+  // The whole curl line is fixed, https only, and the consumer runs the very same one.
+  const fixed = ["curl", "-q", "--silent", "--output", "/dev/null", "--connect-timeout", "5", "--max-time", "10", "--head", "--proto", "=https", "--noproxy", "",
+    "--proxy", "http://127.0.0.1:8888", "--write-out", "%{http_connect}/%{http_code}", "--url", "https://www.instagram.com/"];
+  expect(run.args.slice(run.args.indexOf("curl"))).toEqual(fixed);
+  expect(run.calls[0]).toBe(run.calls[2]);
+  expect(run.calls[0]).toContain("--proto =https");
   // Not configured: no command, and an old result is removed.
   const off = probe({});
   expect([off.code, off.calls, off.result]).toEqual([0, [], null]);

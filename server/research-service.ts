@@ -50,7 +50,7 @@ export function createResearchService(options: ServiceOptions) {
   async function pageText(body: Json): Promise<Reply> {
     const maxChars = body.max_chars ?? LIMITS.defaultChars;
     const offset = body.offset ?? 0;
-    if (!fields(body, "url max_chars offset") || typeof body.url !== "string" || !integer(maxChars, 1, LIMITS.maxChars) || !integer(offset, 0, LIMITS.pageChars)) {
+    if (!fields(body, "url max_chars offset") || typeof body.url !== "string" || !integer(maxChars, 1, LIMITS.maxChars) || !integer(offset, 0, Number.MAX_SAFE_INTEGER)) {
       return log("page_text", "-", { outcome: "invalid_input" });
     }
     const policy = options.policy();
@@ -82,8 +82,9 @@ export function createResearchService(options: ServiceOptions) {
       search_type: "keyword_unordered", media_type: "all" }).toString();
     if (!allowedTarget(url.href, policy.routes)) return log("ad_library_search", "-", { outcome: "not_allowlisted" });
     return visit("ad_library_search", url, "ads", Math.min(LIMITS.scrolls, Math.ceil(limit / 6)), (value) => {
-      if (loginWall(value, "")) return { outcome: "login_required" };
       const rows = Array.isArray(value.ads) ? value.ads as Json[] : [];
+      // A login box beside real rows is the page's own header, not a wall.
+      if (LOGIN_PATH.test(String(value.path)) || (value.password === true && rows.length === 0)) return { outcome: "login_required" };
       const ads = rows.filter((ad) => typeof ad?.id === "string" && /^\d{6,20}$/.test(ad.id)).slice(0, limit).map((ad) => ({
         id: ad.id as string, page_name: clean(ad.page_name, 80), started: clean(ad.started, 40),
         platforms: (Array.isArray(ad.platforms) ? ad.platforms : []).slice(0, 5).map((p) => clean(p, 20)),

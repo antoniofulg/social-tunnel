@@ -52,7 +52,7 @@ status=$(systemctl show -p ExecMainStatus --value "$A") || status=
 if [[ $status != 75 ]]; then save; exit 0; fi
 if ! systemctl is-active --quiet "$U"; then save; exit 0; fi
 # The provisioning script also runs by hand, outside its unit.
-if pgrep -f '(^|/)st-domains-reprovision( |$)' > /dev/null; then save; exit 0; fi
+if pgrep -u 0 -f '(^|/)st-domains-reprovision( |$)' > /dev/null; then save; exit 0; fi
 for owner in social-tunnel-domains-provision.service social-tunnel-domains-recover.service; do
   state=$(systemctl is-active "$owner") || true
   case $state in active|activating|deactivating|reloading) save; exit 0 ;; esac

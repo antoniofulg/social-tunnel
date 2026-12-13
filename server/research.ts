@@ -54,32 +54,52 @@ const portOf = (raw: string | undefined) => {
   return Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : null;
 };
 
+export interface ChromeHandle { input: Writable; output: Readable; kill(): void }
+export interface RuntimeOptions {
+  root: string;
+  policyFile: string;
+  launch(spec: ReturnType<typeof chromeLaunch>): ChromeHandle;
+  log(line: string): void;
+  onLost(): void;
+}
+
+// Everything `serve` wires together: the emptied profile, the browser, the request filter bound to
+// the served policy, and the service. `stop` ends the browser and empties the profile again.
+export function researchRuntime(o: RuntimeOptions) {
+  const policy = () => { try { return parseServedPolicy(readFileSync(o.policyFile, "utf8")); } catch { return null; } };
+  resetProfile(o.root);
+  const chrome = o.launch(chromeLaunch(o.root));
+  const browser = openResearchBrowser({
+    input: chrome.input, output: chrome.output,
+    allowed: (url) => { const p = policy(); return p !== null && allowedUrl(url, p.routes, true); },
+    proxyPorts: () => policy()?.ports ?? [],
+    onLost: o.onLost,
+  });
+  const service = createResearchService({ browser, policy, listening, log: o.log });
+  const stop = () => { chrome.kill(); try { resetProfile(o.root); } catch {} };
+  return { service, stop };
+}
+
 async function serve(env: NodeJS.ProcessEnv): Promise<number> {
   const port = portOf(env.ST_RESEARCH_PORT);
   if (port === null) { console.error("st-research: ST_RESEARCH_PORT must be a port from 1024 to 65535"); return 2; }
-  const root = env.ST_RESEARCH_PROFILE ?? PROFILE_ROOT;
-  const policyFile = env.ST_POLICY_FILE ?? POLICY_FILE;
-  const policy = () => { try { return parseServedPolicy(readFileSync(policyFile, "utf8")); } catch { return null; } };
-  resetProfile(root);
-  const launch = chromeLaunch(root);
-  const chrome = spawn(launch.file, launch.args, { ...launch.options, stdio: [...launch.options.stdio] });
-  const stop = (code: number) => {
-    chrome.kill("SIGKILL");
-    try { resetProfile(root); } catch {}
-    process.exit(code);
-  };
-  chrome.once("exit", () => { console.error("st-research: the research browser stopped"); stop(1); });
-  chrome.once("error", () => { console.error("st-research: the research browser did not start"); stop(1); });
-  process.once("SIGTERM", () => stop(0));
-  process.once("SIGINT", () => stop(0));
-  const browser = openResearchBrowser({
-    input: chrome.stdio[3] as Writable, output: chrome.stdio[4] as Readable,
-    allowed: (url) => { const p = policy(); return p !== null && allowedUrl(url, p.routes, true); },
-    proxyPorts: () => policy()?.ports ?? [],
-    onLost: () => { console.error("st-research: lost the research browser"); stop(1); },
+  let end = (code: number): void => process.exit(code);
+  const runtime = researchRuntime({
+    root: env.ST_RESEARCH_PROFILE ?? PROFILE_ROOT,
+    policyFile: env.ST_POLICY_FILE ?? POLICY_FILE,
+    launch(spec) {
+      const chrome = spawn(spec.file, spec.args, { ...spec.options, stdio: [...spec.options.stdio] });
+      chrome.once("exit", () => { console.error("st-research: the research browser stopped"); end(1); });
+      chrome.once("error", () => { console.error("st-research: the research browser did not start"); end(1); });
+      return { input: chrome.stdio[3] as Writable, output: chrome.stdio[4] as Readable, kill: () => { chrome.kill("SIGKILL"); } };
+    },
+    log: (line) => console.log(line),
+    onLost: () => { console.error("st-research: lost the research browser"); end(1); },
   });
-  const service = createResearchService({ browser, policy, listening, log: (line) => console.log(line) });
-  const bound = await service.listen(port);
+  end = (code) => { runtime.stop(); process.exit(code); };
+  process.once("SIGTERM", () => end(0));
+  process.once("SIGINT", () => end(0));
+  const bound = await runtime.service.listen(port);
   console.log(`st-research: serving on ${bound.address}:${bound.port}`);
   return new Promise(() => {});
 }
