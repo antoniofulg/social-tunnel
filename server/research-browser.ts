@@ -20,13 +20,16 @@ const PAGE = `(() => ({
 const ADS = `(() => {
   const ID = /(?:Library ID|Identifica\\u00e7\\u00e3o da biblioteca|ID da biblioteca)\\s*:?\\s*(\\d{6,20})/i;
   const START = /(?:Started running on|Veicula\\u00e7\\u00e3o iniciada em)\\s+([^\\n|]{3,40})/i;
+  const NOISE = /^(Active|Inactive|Ativo|Inativo|Platforms|Plataformas|Sponsored|Patrocinado|Open Dropdown|Abrir menu suspenso|See ad details|See summary details|Ver detalhes do an\\u00fancio|Ver detalhes do resumo|EU transparency|Transpar\\u00eancia na UE|This ad has multiple versions|Este an\\u00fancio tem v\\u00e1rias vers\\u00f5es|\\d+ ads use this creative and text.*)$/i;
   const own = (el) => [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join("");
   const marks = [...document.querySelectorAll("span, div")].filter((el) => ID.test(own(el)));
   const count = (el) => marks.filter((m) => el.contains(m)).length;
   const ads = [];
   for (const mark of marks) {
     let card = mark;
-    while (card.parentElement && count(card.parentElement) === 1) card = card.parentElement;
+    // Climb to the card: stop before an ancestor that holds another ad, the page's own search box or navigation, or the whole page.
+    const outside = (el) => el === document.body || count(el) !== 1 || !!el.querySelector('input, nav, [role="navigation"], [role="banner"], [role="search"]') || String(el.innerText || "").length > 4000 || /(^|\\n)~?[\\d.,]+ (results|resultados)/i.test(String(el.innerText || ""));
+    while (card.parentElement && !outside(card.parentElement)) card = card.parentElement;
     const text = String(card.innerText || "");
     const page = [...card.querySelectorAll("a[href]")].map((a) => String(a.innerText || "").trim()).find((t) => t.length > 0) || "";
     let domain = "";
@@ -38,7 +41,7 @@ const ADS = `(() => {
       } catch {}
     }
     const platforms = ["Facebook", "Instagram", "Messenger", "Audience Network", "Threads"].filter((p) => card.querySelector('[aria-label="' + p + '"]'));
-    const body = text.split("\\n").map((l) => l.trim()).filter((l) => l && !ID.test(l) && !START.test(l) && l !== page).join("\\n");
+    const body = text.split("\\n").map((l) => l.replace(/[\\u200b-\\u200f\\u2060\\ufeff]/g, "").trim()).filter((l) => l && !ID.test(l) && !START.test(l) && !NOISE.test(l) && l !== page).join("\\n");
     ads.push({ id: ID.exec(own(mark))[1], page_name: page, started: (START.exec(text) || [])[1] || "", platforms, text: body, link_domain: domain });
     if (ads.length >= ${LIMITS.ads}) break;
   }
@@ -60,11 +63,13 @@ export interface BrowserOptions {
   proxyPorts(): readonly number[];
   loadMs?: number;
   settleMs?: number;
+  // How long a 403 document gets to replace itself: a site's own browser check reloads the page.
+  checkMs?: number;
   callMs?: number;
   onLost?(): void;
 }
 
-interface Tab { targetId?: string; sessionId?: string; loaded: () => void; document?: Json; poisoned: boolean }
+interface Tab { targetId?: string; sessionId?: string; wake: () => void; loads: number; documents: number; document?: Json; poisoned: boolean }
 
 const MAX_FRAME = 8 * 1024 * 1024;
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
@@ -73,6 +78,7 @@ export function openResearchBrowser(options: BrowserOptions) {
   const loadMs = options.loadMs ?? LIMITS.loadMs;
   const settleMs = options.settleMs ?? 1500;
   const callMs = options.callMs ?? 10_000;
+  const checkMs = options.checkMs ?? 12_000;
   let next = 0;
   let lost = false;
   let frame: Buffer = Buffer.alloc(0);
@@ -131,9 +137,9 @@ export function openResearchBrowser(options: BrowserOptions) {
     else if (method === "Target.attachedToTarget") void adopt(params);
     else if (method === "Target.detachedFromTarget") { for (const [target, session] of sessions) if (session === params.sessionId) sessions.delete(target); }
     else if (tab && sessionId === tab.sessionId) {
-      if (method === "Page.loadEventFired") tab.loaded();
+      if (method === "Page.loadEventFired") { tab.loads++; tab.wake(); }
       // The main document: where it came from and what the site answered.
-      else if (method === "Network.responseReceived" && params.type === "Document" && params.frameId === tab.targetId) tab.document = params.response;
+      else if (method === "Network.responseReceived" && params.type === "Document" && params.frameId === tab.targetId) { tab.document = params.response; tab.documents++; tab.wake(); }
     }
   }
 
@@ -157,9 +163,14 @@ export function openResearchBrowser(options: BrowserOptions) {
 
   async function visit(url: string, read: "page" | "ads", scrolls: number): Promise<Visit> {
     if (tab || lost || !(await ready)) return { kind: "internal" };
-    const loaded = Promise.withResolvers<void>();
-    const mine: Tab = { loaded: loaded.resolve, poisoned: false };
+    const mine: Tab = { wake: () => {}, loads: 0, documents: 0, poisoned: false };
     tab = mine;
+    // Waits until the tab reports what `done` looks for, or the time is up.
+    const until = async (done: () => boolean, ms: number) => {
+      const end = Date.now() + ms;
+      while (!done() && Date.now() < end) await Promise.race([new Promise<void>((woke) => { mine.wake = woke; }), sleep(Math.max(1, end - Date.now()))]);
+      return done();
+    };
     try {
       const created = await send("Target.createTarget", { url: "about:blank" });
       if (typeof created?.targetId !== "string") return { kind: "internal" };
@@ -177,9 +188,17 @@ export function openResearchBrowser(options: BrowserOptions) {
       if (/ERR_(PROXY|TUNNEL)_CONNECTION_FAILED|ERR_PROXY_/.test(error)) return { kind: "tunnel_down" };
       if (/ERR_BLOCKED_BY_CLIENT/.test(error)) return { kind: mine.poisoned ? "internal" : "off_list" };
       if (error) return { kind: "internal" };
-      if (!(await Promise.race([loaded.promise.then(() => true), sleep(loadMs).then(() => false)]))) {
+      const started = Date.now();
+      if (!(await until(() => mine.loads > 0, loadMs))) {
         await send("Page.stopLoading", {}, mine.sessionId);
         return { kind: "timeout" };
+      }
+      // A 403 may be the site's own browser check, which reloads into the real page. Give it one
+      // bounded chance, inside the same deadline; a 403 that stays is the site's refusal.
+      if (mine.document?.status === 403) {
+        const { documents, loads } = mine;
+        const left = () => Math.max(0, loadMs - (Date.now() - started));
+        if (await until(() => mine.documents > documents, Math.min(checkMs, left()))) await until(() => mine.loads > loads, left());
       }
       const document = mine.document;
       // Fail closed: a page counts only when its document provably came through a home proxy port.

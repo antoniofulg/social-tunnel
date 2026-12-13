@@ -23,6 +23,8 @@ interface Scene {
   requests?: { url: string; worker?: boolean }[];
   value?: Json;
   workerFilterFails?: boolean;
+  // The first document is a 403 check page that reloads itself into this status and origin.
+  reload?: { status: number; remote?: [string, number] };
 }
 
 // A Chrome that speaks the CDP pipe and plays one scripted page per navigation.
@@ -60,6 +62,11 @@ function fakeChrome(scene: () => Scene = () => ({})) {
       await paused(request.url, session);
     }
     if (!s.hang) emit({ method: "Page.loadEventFired", sessionId, params: {} });
+    if (s.reload) setTimeout(() => {
+      const [ip, port] = s.reload!.remote ?? ["127.0.0.1", 8888];
+      emit({ method: "Network.responseReceived", sessionId, params: { type: "Document", frameId: targetId, response: { url, status: s.reload!.status, remoteIPAddress: ip, remotePort: port } } });
+      setTimeout(() => emit({ method: "Page.loadEventFired", sessionId, params: {} }), 5);
+    }, 10);
   }
   let buffer = "";
   input.on("data", (chunk: Buffer) => {
@@ -90,7 +97,7 @@ function rig(scene: () => Scene = () => ({}), options: { policy?: () => string |
   const logs: string[] = [];
   const policyText = options.policy ?? (() => POLICY);
   const policy = () => { const text = policyText(); return text === null ? null : parseServedPolicy(text); };
-  const browser = openResearchBrowser({ input: chrome.input, output: chrome.output, loadMs: options.loadMs ?? 500, settleMs: 0, callMs: 500,
+  const browser = openResearchBrowser({ input: chrome.input, output: chrome.output, loadMs: options.loadMs ?? 500, settleMs: 0, callMs: 500, checkMs: 60,
     allowed: options.allowed ?? ((url) => allowedUrl(url, policy()?.routes ?? [], true)), proxyPorts: () => policy()?.ports ?? [] });
   const up = new Set([8888]);
   const service = createResearchService({ browser, policy, listening: async (port) => up.has(port), now: () => clock.now, log: (line) => logs.push(line) });
@@ -113,8 +120,8 @@ test("[RT15] page_text returns bounded text from offset, flagged untrusted", asy
 });
 
 test("[RT16] every returned string is free of control, bidi and tag characters", async () => {
-  const dirty = "a\u0000b\u0007c\u001b[31md\u007fe\u0085f‮g⁦h⁩i‏j\u{E0041}\u{E007F}k\nl\r\n\tm";
-  const forbidden = /[\u0000-\u001F\u007F-\u009F؜‎‏‪-‮⁦-⁩]|[\u{E0000}-\u{E007F}]/u;
+  const dirty = "a\u0000b\u0007c\u001b[31md\u007fe\u0085f\u202Eg\u2066h\u2069i\u200Fj\u{E0041}\u{E007F}k\u200B\u2060\u00AD\nl\r\n\tm";
+  const forbidden = /[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]|[\u{E0000}-\u{E007F}]/u;
   let value: Json = { title: dirty, text: dirty, path: "/p", password: false };
   const r = rig(() => ({ value }));
   const page = await r.service.pageText({ url: "https://www.instagram.com/p" });
@@ -336,6 +343,17 @@ test("[RT28] a 403 or 429 document answers blocked_by_site with no page text", a
     expect([status, await r.service.adLibrarySearch({ query: "tenis", country: "BR" })]).toEqual([status, { outcome: "blocked_by_site" }]);
   }
   expect((await rig(() => ({ status: 404 })).service.pageText({ url: "https://www.instagram.com/p" })).outcome).toBe("ok");
+});
+
+test("[RT28] a 403 check page that reloads is judged by the document it reloads into", async () => {
+  const url = "https://www.instagram.com/p";
+  expect((await rig(() => ({ status: 403, reload: { status: 200 } })).service.pageText({ url })).outcome).toBe("ok");
+  expect(await rig(() => ({ status: 403, reload: { status: 403 } })).service.pageText({ url })).toEqual({ outcome: "blocked_by_site" });
+  expect(await rig(() => ({ status: 403, reload: { status: 429 } })).service.pageText({ url })).toEqual({ outcome: "blocked_by_site" });
+  // The reloaded document must have come through a proxy port too.
+  expect(await rig(() => ({ status: 403, reload: { status: 200, remote: ["157.240.0.1", 443] } })).service.pageText({ url })).toEqual({ outcome: "tunnel_down" });
+  // A 429 is a refusal at once: no wait for a reload.
+  expect(await rig(() => ({ status: 429, reload: { status: 200 } })).service.pageText({ url })).toEqual({ outcome: "blocked_by_site" });
 });
 
 // One raw HTTP exchange, so the test controls every header.
