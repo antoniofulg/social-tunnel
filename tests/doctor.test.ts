@@ -184,21 +184,21 @@ test("[C49] the egress hop tries every site that fails, not only the last one, a
   expect(io.lookups).not.toContain("example.org");
 });
 
-test("[C49] the egress hop resolves the first domain and connects on 443, and an unreachable host fails within the timeout", async () => {
+test("[C49] the egress hop resolves the allowlist names and connects on 443, and an unreachable host fails within the timeout", async () => {
   const domains = (c: Record<string, any>) => (c.domains = ["linkedin.com", "instagram.com"]);
   const reachable = seams();
   const ok = await doctor((await locked({}, domains)).path, reachable.io);
   expect(ok.code).toBe(0);
   expect(ok.hop("egress")).toMatchObject({ ok: true });
-  expect(reachable.lookups).toEqual(["linkedin.com"]);
-  expect(reachable.dials).toEqual([[PUBLIC, 443]]);
+  expect(reachable.lookups).toEqual(["linkedin.com", "www.linkedin.com", "instagram.com", "www.instagram.com"]);
+  expect(reachable.dials).toEqual(reachable.lookups.map(() => [PUBLIC, 443]));
 
   const unreachable = seams("hangs");
   const started = Date.now();
   const failed = await doctor((await locked({}, domains)).path, { ...unreachable.io, connectTimeoutMs: 300 });
   expect(failed.code).toBe(10);
   expect(failed.hop("egress")).toMatchObject({ ok: false, skipped: false });
-  expect(unreachable.dials).toEqual([[PUBLIC, 443]]);
+  expect(unreachable.dials).toHaveLength(4);
   expect(Date.now() - started).toBeGreaterThanOrEqual(300);
   expect(Date.now() - started).toBeLessThan(4000);
 });
@@ -566,7 +566,8 @@ test("[C110] a server_reachable or egress dial still pending at the timeout is t
     const result = await doctor(env.path, io);
     expect([hop, result.code]).toEqual([hop, 10]);
     expect(result.hop(hop)).toMatchObject({ ok: false, skipped: false });
-    expect(signals.map((s) => s?.aborted)).toEqual([true]);
+    expect(signals.length).toBeGreaterThan(0);
+    expect(signals.map((s) => s?.aborted)).toEqual(signals.map(() => true));
   }
   // Two doctor runs that each wait out the 2 s timeout leave little of bun's default 5 s.
 }, 15_000);
@@ -592,4 +593,38 @@ test("[C97] a forward request the connection never answers fails the forward hop
     expect(hop("lockdown")).toMatchObject({ ok: false, skipped: true });
   }
   // A server that answers "no" is still a refusal with exit 11 (C52).
+});
+
+test("[RT1] the egress hop passes on the first allowlist name that resolves and connects, trying www. too, and names it", async () => {
+  const domains = (c: Record<string, any>) => (c.domains = ["cdninstagram.com", "fbcdn.net", "instagram.com", "a.example", "b.example", "c.example", "d.example", "e.example", "ninth.example"]);
+  const net = seams();
+  // A bare CDN apex has no address; fbcdn.net resolves only as www.; instagram.com resolves as written.
+  const resolve = async (name: string) => (await net.io.resolve!(name), ["www.fbcdn.net", "instagram.com", "ninth.example"].includes(name) ? [PUBLIC] : []);
+  const ok = await doctor((await locked({}, domains)).path, { ...net.io, resolve });
+  expect(ok.code).toBe(0);
+  expect(ok.hop("egress")).toMatchObject({ ok: true, skipped: false });
+  expect(ok.hop("egress").detail).toContain("www.fbcdn.net:443");
+  expect(ok.hop("egress").detail).not.toContain("instagram.com");
+  expect(net.lookups).toHaveLength(16);
+  expect(net.lookups).toContain("www.cdninstagram.com");
+  expect(net.lookups).not.toContain("ninth.example");
+  expect(net.dials).toEqual([[PUBLIC, 443], [PUBLIC, 443]]);
+});
+
+test("[RT2] the egress hop fails within one timeout after at most 8 entries and says how many names it tried", async () => {
+  const domains = (c: Record<string, any>) => (c.domains = ["a.example", "b.example", "c.example", "d.example", "e.example", "f.example", "g.example", "h.example", "ninth.example"]);
+  const dead = seams();
+  const none = await doctor((await locked({}, domains)).path, { ...dead.io, resolve: async (name) => (dead.lookups.push(name), name === "ninth.example" ? [PUBLIC] : []) });
+  expect(none.code).toBe(10);
+  expect(none.hop("egress")).toMatchObject({ ok: false, skipped: false });
+  expect(none.hop("egress").detail).toContain("16 allowlist names");
+  expect(dead.lookups).toHaveLength(16);
+
+  const hung = seams("hangs");
+  const started = Date.now();
+  const late = await doctor((await locked({}, domains)).path, { ...hung.io, connectTimeoutMs: 300 });
+  expect(late.code).toBe(10);
+  expect(late.hop("egress").detail).toContain("16 allowlist names");
+  expect(hung.dials).toHaveLength(16);
+  expect(Date.now() - started).toBeLessThan(2500);
 });

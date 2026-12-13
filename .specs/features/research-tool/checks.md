@@ -14,10 +14,10 @@ Plan: `.specs/features/research-tool/plan.md`
 
 ### S1 - `doctor` egress tells the truth
 
-**C1** - `egress` tries the first 8 allowlist entries, each as written and with `www.`, and passes naming the first name in list order that resolves and connects on 443 (DOC-01, AC 1)
+**C1** ✓ - `egress` tries the first 8 allowlist entries, each as written and with `www.`, and passes naming the first name in list order that resolves and connects on 443 (DOC-01, AC 1)
 Proof: run doctor | (pass) [RT1] the egress hop passes on the first allowlist name that resolves and connects, trying www. too, and names it
 
-**C2** - With no reachable name `egress` fails within one connect timeout and its detail states the number of names tried (16 for 8 entries) (DOC-01, AC 2)
+**C2** ✓ - With no reachable name `egress` fails within one connect timeout and its detail states the number of names tried (16 for 8 entries) (DOC-01, AC 2)
 Proof: run doctor | (pass) [RT2] the egress hop fails within one timeout after at most 8 entries and says how many names it tried
 
 ### S2 - the supervisor recovers and a stuck one alerts

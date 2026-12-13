@@ -316,12 +316,8 @@ export async function runDoctor(
       hop: "egress",
       run: async () => {
         if (monitor) return skip("monitor mode: this Mac carries no traffic");
-        const host = config.domains[0]!;
-        const failed = fail(
-          `no connection from this computer to ${host}:443`,
-          "Check this computer's internet connection and DNS.",
-          EXIT.down,
-        );
+        // The first entry alone proves nothing: a bare CDN apex often has no address at all.
+        const names = config.domains.slice(0, 8).flatMap((entry) => [entry, `www.${entry}`]);
         const reaches = async (name: string) => {
           const giveUp = new AbortController();
           try {
@@ -335,7 +331,15 @@ export async function runDoctor(
             return false;
           }
         };
-        if (!(await reaches(host))) return failed;
+        const reached = await Promise.all(names.map(reaches));
+        const host = names[reached.indexOf(true)];
+        if (host === undefined) {
+          return fail(
+            `no connection from this computer on port 443 to any of the ${names.length} allowlist names tried, the first ${names[0]}`,
+            "Check this computer's internet connection and DNS.",
+            EXIT.down,
+          );
+        }
         // This process can be fine while the running one is stuck. A site that is down for both proves nothing.
         const run = evaluateStatus(readState(statePath(configPath)), pidAlive, Date.now(), DEFAULTS.staleMs, config);
         // A managed run serves the server's list, which may be newer than the config's.
