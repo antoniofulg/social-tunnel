@@ -1,3 +1,4 @@
+import { readConsumerResult } from "./consumer-result";
 import { dlopen, FFIType } from "bun:ffi";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -341,6 +342,7 @@ function deviceRegistry(m: Manifest, platform: { evict(accounts: readonly Accoun
       return roles ? { tunnel: forward.user, editor: roles.editor.user, proxy: roles.receipt.user } : null;
     } })),
     evict: (slot) => { forget(slot); platform.evict(slotAccounts(m, slot)); },
+    consumer: () => readConsumerResult(),
   });
 }
 

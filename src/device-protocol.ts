@@ -33,6 +33,21 @@ export interface FleetView {
   route: { state: RouteState; ports: number[] };
   domains: { revision: number; count: number };
   freeSlots: number;
+  // Whether the server's consumer (the agents' sandbox) reached the tunnel, as the server last measured it.
+  consumer?: ConsumerView;
+}
+export const CONSUMER_REASONS = { ok: ["none"], failed: ["consumer_blocked", "invalid_config"], unknown: ["tunnel_down"] } as const;
+export type ConsumerState = keyof typeof CONSUMER_REASONS;
+export interface ConsumerView { state: ConsumerState; reason: string; ageSeconds: number }
+export const CONSUMER_MAX_AGE_S = 86_400;
+export const CONSUMER_STALE_S = 900;
+export function parseConsumer(value: unknown): ConsumerView | null {
+  const o = wireObject(value);
+  if (!o || typeof o.state !== "string" || !Object.hasOwn(CONSUMER_REASONS, o.state)) return null;
+  const state = o.state as ConsumerState;
+  if (!(CONSUMER_REASONS[state] as readonly unknown[]).includes(o.reason) || !Number.isInteger(o.ageSeconds) ||
+      (o.ageSeconds as number) < 0 || (o.ageSeconds as number) > CONSUMER_MAX_AGE_S) return null;
+  return { state, reason: o.reason as string, ageSeconds: o.ageSeconds as number };
 }
 
 export const DEVICE_LIMIT = 4;
@@ -211,5 +226,7 @@ export function parseFleet(value: unknown): FleetView | null {
       (o.activeDevice !== null && !devices.some((d) => d.id === o.activeDevice))) return null;
   return { devices, invites, activeDevice: o.activeDevice as string | null, activeProven: o.activeProven,
     route: { state: route.state, ports: [...route.ports] as number[] },
-    domains: { revision: domains.revision, count: domains.count }, freeSlots: o.freeSlots };
+    domains: { revision: domains.revision, count: domains.count }, freeSlots: o.freeSlots,
+    // An older server sends none, and a malformed one is dropped: the field is advice, not authority.
+    ...(parseConsumer(o.consumer) && { consumer: parseConsumer(o.consumer)! }) };
 }

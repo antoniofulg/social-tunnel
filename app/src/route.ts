@@ -5,7 +5,7 @@ export const STOP_NAMES = ["This Mac", "Server", "Tunnel port", "Domains"] as co
 
 const GROUPS: readonly (readonly string[])[] = [
   ["config", "key", "egress"],
-  ["server_reachable", "ssh_auth", "authority"],
+  ["server_reachable", "ssh_auth", "authority", "consumer"],
   ["forward", "lockdown"],
   ["domain"],
 ];
@@ -34,6 +34,7 @@ export const HOP_NAMES: Record<string, string> = {
   egress: "Internet from this Mac",
   authority: "Mac list on the server",
   route: "Active route",
+  consumer: "Agents reach the tunnel",
 };
 
 export const hopName = (hop: string): string => HOP_NAMES[hop] ?? (hop.startsWith("peer:") ? "Other Mac" : hop);

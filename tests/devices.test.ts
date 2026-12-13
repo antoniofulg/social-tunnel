@@ -12,7 +12,7 @@ import { createForwardEviction, EVICT_AFTER_MS, EVICT_STALE_AFTER_MS, HOLD_OUT_M
 import { createForwardFleet } from "../server/forward-attestation";
 import { loadConfig } from "../src/config";
 import { parseTtl } from "../src/device-cli";
-import { decodeInviteCode, deviceName, encodeInviteCode, generateDeviceKey, inviteCredential, newInviteSecret, parseFleet, publicKeyBody } from "../src/device-protocol";
+import { decodeInviteCode, deviceName, encodeInviteCode, generateDeviceKey, inviteCredential, newInviteSecret, parseFleet, publicKeyBody, type ConsumerView } from "../src/device-protocol";
 import { captureDomainSelection } from "../src/domain-enrollment";
 import { hashBytes, renderDomainPolicy } from "../src/domain-policy";
 import { DOMAIN_COMMANDS, DOMAIN_VERBS, isDeviceVerb, ROLE_VERBS, type DomainVerb } from "../src/domain-protocol";
@@ -46,10 +46,11 @@ function registryFixture(options: { claimed?: string[]; inviteUser?: string | nu
   const evicted: string[] = [];
   const clock = { now: 1_800_000_000_000 };
   const live = new Set<string>();
+  const consumer: { current: ConsumerView | null } = { current: null };
   const fleet: FleetStatus = { epoch: 1, proxyGeneration: "gen-1", domains: { revision: 4, domains: DOMAINS }, ports: [a, b], routePending: false,
     provenSlot: null, slotState: (slot) => ({ responsive: live.has(slot), attested: live.has(slot) }) };
   const open = () => openDeviceRegistry({
-    enrollment: ENROLL, inviteUser, now: () => clock.now, evict: (slot) => void evicted.push(slot),
+    enrollment: ENROLL, inviteUser, now: () => clock.now, evict: (slot) => void evicted.push(slot), consumer: () => consumer.current,
     store: fileRegistryStore(journal),
     keys: fileKeyFiles(keysDir, slots.map(({ slot, port }) => ({ slot, forward: { user: users(slot).tunnel, prefix: keyPrefix(port) },
       epochs: [{ epoch: 1, editor: users(slot).editor, proxy: users(slot).proxy },
@@ -70,7 +71,7 @@ function registryFixture(options: { claimed?: string[]; inviteUser?: string | nu
   const join_ = (inviteId: string, proof: string, keys = trio()) => registry.dispatch(joiner, "join", { inviteId, proof, keys }, fleet) as any;
   const devices = () => as("home-a", "status").value.devices as any[];
   const file = (user: string) => existsSync(join(keysDir, user)) ? readFileSync(join(keysDir, user), "utf8") : null;
-  return { registry, open, as, invite, join: join_, devices, file, fleet, live, evicted, clock, keysDir, journal, users };
+  return { registry, open, as, invite, join: join_, devices, file, fleet, live, evicted, clock, keysDir, journal, users, consumer };
 }
 
 describe("failover PAC", () => {
@@ -909,7 +910,7 @@ describe("pairing and the CLI end to end", () => {
       s.live.add("home-a");
       const joined = await s.second(["join", "--code", code]);
       expect([joined.code, joined.json().joined, joined.json().ok]).toEqual([0, true, true]);
-      expect(joined.json().doctor.hops.map((h: any) => h.hop)).toEqual(["config", "key", "server_reachable", "ssh_auth", "forward", "lockdown", "egress", "authority", "peer:home-a", "route"]);
+      expect(joined.json().doctor.hops.map((h: any) => h.hop)).toEqual(["config", "key", "server_reachable", "ssh_auth", "forward", "lockdown", "egress", "authority", "peer:home-a", "route", "consumer"]);
       const config = JSON.parse(readFileSync(s.secondPath, "utf8"));
       expect(config).toMatchObject({ server: { user: "home-b-fwd", hostKey: s.hostKey }, remotePort: invite.port, domains: DOMAINS });
       const folder = `${s.secondPath}.domains`;
@@ -1145,6 +1146,33 @@ describe("pairing and the CLI end to end", () => {
     writeFileSync(`${files.path}.join.lock`, `${process.ppid}\n`, { mode: 0o600 });
     expect((await run()).message).toContain("social-tunnel run (pid");
   });
+  test("[RT14] doctor shows the consumer hop as ok, failed with the matching fix, or skipped when unknown, absent or stale", async () => {
+    const s = await fleetServer();
+    try {
+      s.live.add("home-a");
+      liveRun(s.files);
+      const doctor = async (consumer: ConsumerView | null) => {
+        s.consumer.current = consumer;
+        const out = await s.first(["doctor"]);
+        return { code: out.code, hop: out.json().hops.find((h: any) => h.hop === "consumer"), last: out.json().hops.at(-1).hop };
+      };
+      const absent = await doctor(null);
+      expect([absent.code, absent.last]).toEqual([0, "consumer"]);
+      expect(absent.hop).toMatchObject({ ok: false, skipped: true });
+      expect(await doctor({ state: "ok", reason: "none", ageSeconds: 900 })).toMatchObject({ code: 0, hop: { ok: true, skipped: false } });
+      expect(await doctor({ state: "ok", reason: "none", ageSeconds: 901 })).toMatchObject({ code: 0, hop: { ok: false, skipped: true } });
+      expect(await doctor({ state: "unknown", reason: "tunnel_down", ageSeconds: 10 })).toMatchObject({ code: 0, hop: { ok: false, skipped: true } });
+      const blocked = await doctor({ state: "failed", reason: "consumer_blocked", ageSeconds: 10 });
+      expect(blocked).toMatchObject({ code: 10, hop: { ok: false, skipped: false } });
+      expect(blocked.hop.fix).toContain("consumer sandbox's firewall");
+      const misconfigured = await doctor({ state: "failed", reason: "invalid_config", ageSeconds: 10 });
+      expect(misconfigured).toMatchObject({ code: 10, hop: { ok: false, skipped: false } });
+      expect(misconfigured.hop.fix).toContain("health.conf");
+      expect(misconfigured.hop.fix).not.toContain("firewall");
+      // A stale failure is not reported as a failure.
+      expect(await doctor({ state: "failed", reason: "consumer_blocked", ageSeconds: 901 })).toMatchObject({ code: 0, hop: { skipped: true } });
+    } finally { await s.close(); }
+  }, 30000);
   test("[MM65] doctor skips the Mac list when a single Mac's tunnel is off, and reports it when it is on", async () => {
     const s = await fleetServer({ down: true });
     try {

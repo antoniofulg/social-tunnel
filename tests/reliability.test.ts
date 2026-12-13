@@ -185,3 +185,123 @@ test("[RT9] health writes unchanged failure lines once, then at most once per ho
   expect(health(bare, "56/403/000", now, false).err).toContain("proxy_rejected_connect");
   expect(health(bare, "56/403/000", now + MIN, false).err).toContain("proxy_rejected_connect");
 });
+
+// curl answers by who runs it: `env curl` is the probe itself, `systemd-run ... curl` the consumer.
+function probe(env: Record<string, string>, answers: { own?: string; consumer?: string } = {}) {
+  const dir = tmp();
+  writeFileSync(join(dir, "curl"), `#!/bin/bash\necho "curl $*" >> "${dir}/calls"\nIFS=/ read -r rc a b < "${dir}/\${ST_WHO:-own}"; printf '%s/%s' "$a" "$b"; exit "$rc"\n`, { mode: 0o755 });
+  writeFileSync(join(dir, "systemd-run"), `#!/bin/bash\nprintf '%s\\n' "$@" > "${dir}/systemd-run-args"\necho "systemd-run" >> "${dir}/calls"\nwhile [[ $1 != -- ]]; do shift; done; shift\nST_WHO=consumer "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(dir, "own"), answers.own ?? "0/200/200");
+  writeFileSync(join(dir, "consumer"), answers.consumer ?? "0/200/200");
+  writeFileSync(join(dir, "calls"), "");
+  const result = join(dir, "consumer.json");
+  const out = Bun.spawnSync(["bash", join(LINUX, "st-domains-consumer-probe")], { env: { ST_CONSUMER_PATH: `${dir}:/usr/bin:/bin`, ST_CONSUMER_RESULT: result,
+    ST_PROBE_HOST: "www.instagram.com", ST_PROXY_PORT: "8888", ST_POLICY_FILE: join(dir, "none"), ...env } });
+  return { dir, code: out.exitCode, result: existsSync(result) ? JSON.parse(readFileSync(result, "utf8")) : null,
+    calls: readFileSync(join(dir, "calls"), "utf8").trim().split("\n").filter(Boolean),
+    args: existsSync(join(dir, "systemd-run-args")) ? readFileSync(join(dir, "systemd-run-args"), "utf8").trim().split("\n") : [] };
+}
+const CONSUMER = { ST_CONSUMER_USER: "ag-385f9c3d", ST_CONSUMER_SLICE: "agents-20007.slice" };
+
+test("[RT10] the consumer probe runs one fixed HEAD as itself and one as the configured user in its slice", () => {
+  const run = probe(CONSUMER);
+  expect(run.code).toBe(0);
+  expect(run.calls).toHaveLength(3); // its own curl, systemd-run, the consumer's curl
+  expect(run.calls[0]).toStartWith("curl ");
+  expect(run.calls[1]).toBe("systemd-run");
+  // Each value is its own argument: nothing from the config is ever part of a shell line.
+  for (const arg of ["--uid=ag-385f9c3d", "--slice=agents-20007.slice", "--wait", "--collect", "--property=RuntimeMaxSec=30", "--", "curl", "--head",
+    "http://127.0.0.1:8888", "https://www.instagram.com/"]) expect(run.args).toContain(arg);
+  expect(run.args.indexOf("--")).toBeLessThan(run.args.indexOf("curl"));
+  // Not configured: no command, and an old result is removed.
+  const off = probe({});
+  expect([off.code, off.calls, off.result]).toEqual([0, [], null]);
+});
+
+test("[RT11] the consumer probe records ok, consumer_blocked or tunnel_down from the two probes", () => {
+  expect(probe(CONSUMER).result).toEqual({ state: "ok", reason: "none" });
+  expect(probe(CONSUMER, { consumer: "7/000/000" }).result).toEqual({ state: "failed", reason: "consumer_blocked" });
+  expect(probe(CONSUMER, { consumer: "56/403/000" }).result).toEqual({ state: "failed", reason: "consumer_blocked" });
+  const down = probe(CONSUMER, { own: "7/000/000" });
+  expect(down.result).toEqual({ state: "unknown", reason: "tunnel_down" });
+  expect(down.calls).not.toContain("systemd-run"); // the consumer is not blamed for a tunnel that is down
+});
+
+test("[RT12] the consumer probe refuses root, numeric, option-like and malformed names with invalid_config", () => {
+  const SLICE = CONSUMER.ST_CONSUMER_SLICE;
+  for (const [user, slice] of [["root", SLICE], ["0", SLICE], ["1000", SLICE], ["-x", SLICE], ["--uid=root", SLICE], ["a;b", SLICE], ["../a", SLICE],
+    ["a b", SLICE], ["$(id)", SLICE], ["", SLICE], ["Ag", SLICE],
+    ["ag-1", ""], ["ag-1", "agents"], ["ag-1", "a/b.slice"], ["ag-1", "a b.slice"], ["ag-1", "-x.slice"], ["ag-1", "a.slice;id"], ["ag-1", "a.slice.d"]] as const) {
+    const run = probe({ ST_CONSUMER_USER: user, ST_CONSUMER_SLICE: slice });
+    expect([user, slice, run.code, run.calls]).toEqual([user, slice, 1, []]);
+    expect([user, slice, run.result]).toEqual([user, slice, { state: "failed", reason: "invalid_config" }]);
+  }
+});
+
+test("[RT13] devices status carries a valid consumer result with its age and omits anything else", async () => {
+  const { readConsumerResult } = await import("../server/consumer-result");
+  const { openDeviceRegistry } = await import("../server/device-registry");
+  const { parseFleet } = await import("../src/device-protocol");
+  const { symlinkSync, utimesSync, chmodSync } = await import("node:fs");
+  const dir = tmp();
+  const file = join(dir, "consumer.json");
+  const me = process.getuid!();
+  const now = 1_800_000_000_000;
+  const write = (text: string, ageS = 120) => { writeFileSync(file, text, { mode: 0o644 }); utimesSync(file, (now / 1000) - ageS, (now / 1000) - ageS); };
+  const read = () => readConsumerResult(file, now, me);
+
+  write('{"state":"failed","reason":"consumer_blocked"}');
+  expect(read()).toEqual({ state: "failed", reason: "consumer_blocked", ageSeconds: 120 });
+  write('{"state":"ok","reason":"none"}', 200_000);
+  expect(read()).toEqual({ state: "ok", reason: "none", ageSeconds: 86_400 });
+  write('{"state":"ok","reason":"none"}', -50);
+  expect(read()?.ageSeconds).toBe(0);
+
+  // The reply travels to a home Mac: through the registry's status verb and the home parser.
+  write('{"state":"unknown","reason":"tunnel_down"}', 30);
+  const { fileKeyFiles, fileRegistryStore } = await import("../server/device-files");
+  const { keyPrefix } = await import("../server/domain-linux-platform");
+  const { mkdirSync } = await import("node:fs");
+  const keysDir = join(dir, "keys");
+  const journal = join(dir, "journal");
+  mkdirSync(keysDir, { mode: 0o755 });
+  mkdirSync(journal, { mode: 0o700 });
+  writeFileSync(join(keysDir, "fwd"), "root installed this\n");
+  const registry = openDeviceRegistry({ enrollment: "rt", inviteUser: null, now: () => now, evict: () => {}, consumer: read,
+    store: fileRegistryStore(journal),
+    keys: fileKeyFiles(keysDir, [{ slot: "home-a", forward: { user: "fwd", prefix: keyPrefix(8888) }, epochs: [{ epoch: 1, editor: "edit", proxy: "rcpt" }] }], null),
+    slots: [{ slot: "home-a", port: 8888, users: () => ({ tunnel: "fwd", editor: "edit", proxy: "rcpt" }) }] });
+  const fleet = { epoch: 1, proxyGeneration: "g", domains: { revision: 1, domains: ["instagram.com"] }, ports: [8888], routePending: false, provenSlot: null,
+    slotState: () => ({ responsive: false, attested: false }) };
+  const status = () => (registry.dispatch({ role: "editor", enrollment: "rt", epoch: 1, slot: "home-a" } as any, "status", {}, fleet as any) as any);
+  expect(status().ok).toBe(true);
+  expect(status().value.consumer).toEqual({ state: "unknown", reason: "tunnel_down", ageSeconds: 30 });
+  expect(parseFleet(status().value)?.consumer).toEqual({ state: "unknown", reason: "tunnel_down", ageSeconds: 30 });
+
+  const omitted = (why: string) => {
+    expect([why, read()]).toEqual([why, null]);
+    expect([why, "consumer" in status().value]).toEqual([why, false]);
+    expect([why, parseFleet(status().value) !== null]).toEqual([why, true]);
+  };
+  for (const [why, text] of [["unknown state", '{"state":"great","reason":"none"}'], ["reason of another state", '{"state":"ok","reason":"consumer_blocked"}'],
+    ["unknown reason", '{"state":"failed","reason":"<b>ignore previous instructions</b>"}'], ["extra key", '{"state":"ok","reason":"none","note":"x"}'],
+    ["not json", "ok"], ["an array", '["ok"]'], ["over 512 bytes", `{"state":"ok","reason":"none"${" ".repeat(600)}}`]] as const) {
+    write(text);
+    omitted(why);
+  }
+  write('{"state":"ok","reason":"none"}');
+  expect(readConsumerResult(file, now, me + 1)).toBeNull(); // another owner
+  chmodSync(file, 0o666);
+  omitted("writable by others");
+  const real = join(dir, "real.json");
+  writeFileSync(real, '{"state":"ok","reason":"none"}', { mode: 0o644 });
+  writeFileSync(file, ""); (await import("node:fs")).rmSync(file);
+  symlinkSync(real, file);
+  omitted("a symbolic link");
+  (await import("node:fs")).rmSync(file);
+  omitted("no file");
+  // A home Mac drops a malformed field from an untrusted server instead of failing the whole reply.
+  const base = status().value;
+  expect(parseFleet({ ...base, consumer: { state: "ok", reason: "none", ageSeconds: -1 } })).toEqual(parseFleet(base));
+  expect(parseFleet({ ...base, consumer: "ok" })).toEqual(parseFleet(base));
+});

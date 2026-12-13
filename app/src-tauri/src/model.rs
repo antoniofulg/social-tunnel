@@ -167,6 +167,7 @@ pub fn hop_rows(hop: &str, exit: i32, last: Option<&RunStatus>) -> Option<[Strin
         ("egress", 10) => (format!("This Mac: no internet connection to {domain}"), "Fix: check this Mac's internet and DNS".into()),
         ("authority", _) => ("Server: the Mac list is unavailable".into(), "Fix: open Settings for the full fix".into()),
         ("route", 10) => ("No enrolled Mac is routing".into(), "Fix: set one Mac at home to Active".into()),
+        ("consumer", 10) => ("Server: the agents cannot reach the tunnel".into(), "Fix: open Settings for the full fix".into()),
         ("domain", 12) => ("Domains: the host is not on the list".into(), "Fix: add it only if it should use home".into()),
         _ => return None,
     };

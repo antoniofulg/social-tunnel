@@ -4,7 +4,7 @@ import type { Client, ClientChannel } from "ssh2";
 import { isRefusedAddress } from "./address-guard";
 import { loadConfig, loadKey, type Config, type KeyFs } from "./config";
 import { queryFleet } from "./device-cli";
-import type { FleetView } from "./device-protocol";
+import { CONSUMER_STALE_S, type FleetView } from "./device-protocol";
 import { readDomainEnrollment, readDomainRole, type ManagedEnrollment } from "./domain-enrollment";
 import { readActiveHome } from "./domain-runtime";
 import { domainRoleClient } from "./domain-wire";
@@ -390,6 +390,20 @@ export async function runDoctor(
         // Right after a join nothing runs here yet, and the other Macs may be off.
         if (joining || fleet.devices.length < 2) return skip("no Mac is routing yet; start social-tunnel in active mode on one");
         return fail("no enrolled Mac is routing, so the chosen domains fail closed", "Start social-tunnel in active mode on one Mac at home.", EXIT.down);
+      },
+    },
+    {
+      // A healthy tunnel is useless when the sandbox of the agents that use it blocks its ports.
+      hop: "consumer",
+      run: () => {
+        const consumer = fleet?.consumer;
+        if (!consumer) return skip("the server runs no consumer check");
+        if (consumer.ageSeconds > CONSUMER_STALE_S) return skip(`the server's last consumer check is ${Math.floor(consumer.ageSeconds / 60)} minutes old`);
+        if (consumer.state === "ok") return pass("the server's consumer reaches the tunnel ports");
+        if (consumer.state === "unknown") return skip("not checked: the tunnel did not answer on the server either");
+        return consumer.reason === "invalid_config"
+          ? fail("the server's consumer check is misconfigured", "On the server, correct ST_CONSUMER_USER and ST_CONSUMER_SLICE in /etc/social-tunnel-domains/health.conf.", EXIT.down)
+          : fail("the tunnel answers on the server, but not from inside the consumer's sandbox", "On the server, allow the tunnel ports in the consumer sandbox's firewall.", EXIT.down);
       },
     },
   ];

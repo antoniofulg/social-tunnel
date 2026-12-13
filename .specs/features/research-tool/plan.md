@@ -187,7 +187,7 @@ An agent whose runner loads stdio MCP servers calls the tools natively.
 | --- | --- | --- | --- |
 | DOC-01 | S1 | 1, 2 | Implementing |
 | REL-01 | S2 | 3, 4, 5, 6, 7, 8, 9 | Implementing |
-| REL-02 | S3 | 10, 11, 12, 13, 14 | Pending |
+| REL-02 | S3 | 10, 11, 12, 13, 14 | Implementing |
 | RES-01 | S4 | 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34 | Pending |
 | RES-02 | S5 | 35, 36, 37 | Pending |
 | RES-03 | S6 | 38 | Pending |

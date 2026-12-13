@@ -3,7 +3,7 @@
 Profile: standard
 Risk: C12, C18, C19, C22, C26, C30 - a root command built from config, the allowlist, the request filter, the egress guard, the rate bound and the listener guard; a weak test there opens the tunnel or the server
 Build: `taskpolicy -b nice -n 10 bun run typecheck`
-Run doctor: `env -u CLAUDECODE taskpolicy -b nice -n 10 bun test tests/doctor.test.ts -t RT`
+Run doctor: `env -u CLAUDECODE taskpolicy -b nice -n 10 bun test tests/doctor.test.ts tests/devices.test.ts -t RT`
 Run server: `env -u CLAUDECODE taskpolicy -b nice -n 10 bun test tests/reliability.test.ts`
 Run research: `env -u CLAUDECODE taskpolicy -b nice -n 10 bun test tests/research.test.ts`
 Plan: `.specs/features/research-tool/plan.md`
@@ -45,19 +45,19 @@ Proof: run server | (pass) [RT9] health writes unchanged failure lines once, the
 
 ### S3 - `doctor` proves the consumer's side
 
-**C10** - The probe runs `systemd-run` with `--uid=<user>`, `--slice=<slice>`, `--wait`, `--collect` and the fixed `curl` argument list as separate arguments, under a 30-second limit, plus the same `curl` as itself (REL-02, SEC-011, AC 10)
+**C10** ✓ - The probe runs `systemd-run` with `--uid=<user>`, `--slice=<slice>`, `--wait`, `--collect` and the fixed `curl` argument list as separate arguments, under a 30-second limit, plus the same `curl` as itself (REL-02, SEC-011, AC 10)
 Proof: run server | (pass) [RT10] the consumer probe runs one fixed HEAD as itself and one as the configured user in its slice
 
-**C11** - Both succeed: `ok`. Only its own succeeds: `failed` / `consumer_blocked`. Its own fails: `unknown` / `tunnel_down` (REL-02, AC 11)
+**C11** ✓ - Both succeed: `ok`. Only its own succeeds: `failed` / `consumer_blocked`. Its own fails: `unknown` / `tunnel_down` (REL-02, AC 11)
 Proof: run server | (pass) [RT11] the consumer probe records ok, consumer_blocked or tunnel_down from the two probes
 
-**C12** - User `root`, `0`, `1000`, `-x`, `a;b`, `../a`, empty, or a slice not ending in `.slice` or holding `/` or a space: no command runs and the record is `failed` / `invalid_config` (REL-02, SEC-011, AC 12)
+**C12** ✓ - User `root`, `0`, `1000`, `-x`, `a;b`, `../a`, empty, or a slice not ending in `.slice` or holding `/` or a space: no command runs and the record is `failed` / `invalid_config` (REL-02, SEC-011, AC 12)
 Proof: run server | (pass) [RT12] the consumer probe refuses root, numeric, option-like and malformed names with invalid_config
 
-**C13** - The status reply has `consumer` {`state`, `reason`, `ageSeconds`} for a valid root-owned file; it has no `consumer` key for a missing file, a symlink, a file over 512 bytes, a foreign owner, or an unknown state or reason; age is clamped to 0-86400 (REL-02, AC 13)
+**C13** ✓ - The status reply has `consumer` {`state`, `reason`, `ageSeconds`} for a valid root-owned file; it has no `consumer` key for a missing file, a symlink, a file over 512 bytes, a foreign owner, or an unknown state or reason; age is clamped to 0-86400 (REL-02, AC 13)
 Proof: run server | (pass) [RT13] devices status carries a valid consumer result with its age and omits anything else
 
-**C14** - `doctor` shows `consumer` `ok`; `failed` exit 10 with the sandbox-firewall fix for `consumer_blocked`; `failed` with the health-config fix for `invalid_config`; `skipped` for `unknown`, absent, or age 901 (REL-02, AC 14)
+**C14** ✓ - `doctor` shows `consumer` `ok`; `failed` exit 10 with the sandbox-firewall fix for `consumer_blocked`; `failed` with the health-config fix for `invalid_config`; `skipped` for `unknown`, absent, or age 901 (REL-02, AC 14)
 Proof: run doctor | (pass) [RT14] doctor shows the consumer hop as ok, failed with the matching fix, or skipped when unknown, absent or stale
 
 ### S4 - one command returns a page's text
