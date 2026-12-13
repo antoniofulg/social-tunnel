@@ -22,25 +22,25 @@ Proof: run doctor | (pass) [RT2] the egress hop fails within one timeout after a
 
 ### S2 - the supervisor recovers and a stuck one alerts
 
-**C3** - Supervisor `failed` with exit status 75, SSH unit active, provisioning and recovery idle, no inhibit flag: the watchdog runs `reset-failed` then `start` on `social-tunnel-domains.service`, in that order (REL-01, AC 3)
+**C3** ✓ - Supervisor `failed` with exit status 75, SSH unit active, provisioning and recovery idle, no inhibit flag: the watchdog runs `reset-failed` then `start` on `social-tunnel-domains.service`, in that order (REL-01, AC 3)
 Proof: run server | (pass) [RT3] the watchdog clears and starts a supervisor that failed with status 75
 
-**C4** - Exit status other than 75, SSH unit not active, provisioning running, or recovery running: the watchdog calls no `reset-failed` and no `start` (REL-01, SEC-012, AC 4)
+**C4** ✓ - Exit status other than 75, SSH unit not active, provisioning running, recovery running, or a `st-domains-reprovision` process: the watchdog calls no `reset-failed` and no `start` (REL-01, SEC-012, AC 4)
 Proof: run server | (pass) [RT4] the watchdog starts nothing for another exit status, a stopped ssh unit or a running provision or recovery
 
-**C5** - With the inhibit flag present the watchdog calls no `reset-failed` and no `start` (REL-01, AC 5)
+**C5** ✓ - With the inhibit flag present the watchdog calls no `reset-failed` and no `start` (REL-01, AC 5)
 Proof: run server | (pass) [RT5] the watchdog starts nothing while the inhibit flag exists
 
-**C6** - Repeated failures are started after 5, 15, then 60 minutes; start 7 within 24 hours is refused; after 60 minutes active the wait is 5 again; the state file is mode 0600 (REL-01, AC 6)
+**C6** ✓ - Repeated failures are started after 5, 15, then 60 minutes; start 7 within 24 hours is refused; after 60 minutes active the wait is 5 again; the state file is mode 0600 (REL-01, AC 6)
 Proof: run server | (pass) [RT6] the watchdog waits 5, 15 then 60 minutes, stops at 6 starts a day and resets after 60 minutes active
 
-**C7** - Supervisor `failed` with an `ok` proxy probe: health exits 1, prints `supervisor_failed` and makes no heartbeat request (REL-01, SEC-010, AC 7)
+**C7** ✓ - Supervisor `failed` with an `ok` proxy probe: health exits 1, prints `supervisor_failed` and makes no heartbeat request (REL-01, SEC-010, AC 7)
 Proof: run server | (pass) [RT7] health exits non-zero with supervisor_failed and sends no heartbeat while the supervisor is failed
 
-**C8** - `systemctl` failing, or a state of `activating` or `inactive`: health exits 1, prints `supervisor_state_unknown` and makes no heartbeat request; state `active` sends the heartbeat (REL-01, SEC-010, AC 8)
+**C8** ✓ - `systemctl` failing, or a state of `activating` or `inactive`: health exits 1, prints `supervisor_state_unknown` and makes no heartbeat request; state `active` sends the heartbeat (REL-01, SEC-010, AC 8)
 Proof: run server | (pass) [RT8] health treats an unreadable or other unit state as supervisor_state_unknown and sends no heartbeat
 
-**C9** - The same failure lines are written on run 1, not on a run 59 minutes later, again at 60 minutes, and at once when the lines change (REL-01, AC 9)
+**C9** ✓ - The same failure lines are written on run 1, not on a run 59 minutes later, again at 60 minutes, and at once when the lines change (REL-01, AC 9)
 Proof: run server | (pass) [RT9] health writes unchanged failure lines once, then at most once per hour
 
 ### S3 - `doctor` proves the consumer's side
@@ -83,10 +83,10 @@ Proof: run research | (pass) [RT20] a failing request filter fails closed
 **C21** - A main document whose remote address is not `127.0.0.1` on a proxy port answers `tunnel_down` with no `text` (RES-01, SEC-008, AC 21)
 Proof: run research | (pass) [RT21] a page that did not come through a proxy port answers tunnel_down
 
-**C22** - The research unit file sets `IPAddressDeny=any`, `IPAddressAllow=localhost`, `User=`, `NoNewPrivileges=yes`, an empty `CapabilityBoundingSet=` and requires the guard unit; the guard script emits an nft rule set that accepts the research uid on loopback only to the configured proxy ports and rejects its other output, and refuses a non-numeric uid or port (RES-01, SEC-010, AC 22)
+**C22** - The research unit file sets `IPAddressDeny=any`, `IPAddressAllow=localhost`, `User=`, `NoNewPrivileges=yes`, an empty `CapabilityBoundingSet=` and requires the guard unit; the guard script emits an nft rule set that accepts the research uid's established connections, accepts its new loopback connections only to the configured proxy ports and rejects its other output, and refuses a non-numeric uid or port (RES-01, SEC-010, AC 22)
 Proof: run research | (pass) [RT22] the research unit allows only loopback, holds no privilege and requires the uid guard
 
-**C23** - The Chrome launch uses `/opt/google/chrome/chrome`, has no `--no-sandbox` and no `--proxy` flag, ignores stderr, and puts `--user-data-dir` under the runtime directory; that directory is removed at start and at stop (RES-01, SEC-004, AC 23)
+**C23** - The Chrome launch uses `/opt/google/chrome/chrome`, has no `--no-sandbox` and no `--proxy` flag, ignores stderr, caps the disk cache at 32 MB, and puts `--user-data-dir` under the profile mount, which the unit declares as a 256 MB memory file system; that directory is emptied at start and at stop (RES-01, SEC-004, AC 23)
 Proof: run research | (pass) [RT23] Chrome is the policy-governed binary, sandboxed, with a profile deleted at start and stop
 
 **C24** - `net::ERR_PROXY_CONNECTION_FAILED` and `net::ERR_TUNNEL_CONNECTION_FAILED` from the navigation answer `tunnel_down` (RES-01, SEC-008, AC 24)
@@ -154,7 +154,7 @@ Proof: run research | (pass) [RT38] the stdio MCP server lists three tools and r
 | refused URL forms (8) | `http` C18 · port C18 · userinfo C18 · IPv4 literal C18 · IPv6 literal C18 · `localhost` C18 · lookalike host C18 · off-list host C18, table-driven | - |
 | filtered browser requests (10) | `http:` C19 · `ws:` C19 · `wss:` C19 · `ftp:` C19 · `file:` C19 · `chrome:` C19 · port 8443 C19 · IP literal C19 · `localhost` C19 · off-list host C19, table-driven, each in a page and a worker | - |
 | rate bounds (5 edges) | concurrent C26 · 9 s C26 · navigation 30 C26 · navigation 31 C26 · refused calls uncounted C26 | - |
-| watchdog guards (5) | status not 75 C4 · SSH unit down C4 · provisioning running C4 · recovery running C4 · inhibit flag C5 | - |
+| watchdog guards (6) | status not 75 C4 · SSH unit down C4 · provisioning running C4 · recovery running C4 · reprovision process C4 · inhibit flag C5 | - |
 | watchdog waits (5) | 5 C6 · 15 C6 · 60 C6 · daily cap C6 · reset to 5 C6 | - |
 | refused probe names (8) | `root` C12 · `0` C12 · `1000` C12 · `-x` C12 · `a;b` C12 · `../a` C12 · empty C12 · bad slice C12, table-driven | - |
 | door 1: one service, thin clients (2 clients) | CLI C33 · stdio MCP C38 | - |

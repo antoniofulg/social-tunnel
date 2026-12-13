@@ -526,6 +526,8 @@ echo "$p" >> "${dir}/tried"
 IFS=/ read -r rc a b <<<"$(cat "${dir}/port-$p")"
 printf '%s/%s' "$a" "$b"; exit "$rc"
 `, { mode: 0o755 });
+    // Health also requires an active supervisor; this test is about the port order.
+    writeFileSync(join(dir, "systemctl"), "#!/bin/bash\necho active\n", { mode: 0o755 });
     const policy = join(dir, "policy.json");
     const run = (ports: number[], answers: Record<number, string>) => {
       writeFileSync(join(dir, "tried"), "");

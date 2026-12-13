@@ -7,6 +7,7 @@ EnvironmentFile=/etc/social-tunnel-domains/health.conf
 LoadCredential=social-tunnel-heartbeat.url
 ExecStart=/usr/local/sbin/st-domains-health
 DynamicUser=yes
+StateDirectory=social-tunnel-domains-health
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

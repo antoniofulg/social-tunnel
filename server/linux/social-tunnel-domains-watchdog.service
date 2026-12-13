@@ -1,0 +1,15 @@
+[Unit]
+Description=Start the Social Tunnel supervisor again after its start limit
+ConditionPathExists=!/run/social-tunnel-domains-provision-inhibited
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/st-domains-watchdog
+RuntimeDirectory=social-tunnel-domains-watchdog
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+TimeoutStartSec=60

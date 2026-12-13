@@ -66,8 +66,8 @@ flowchart TD
 | One-way door | Literal shape | Alternative rejected |
 | --- | --- | --- |
 | 1. One service, thin front ends | `st-research serve` listens on `127.0.0.1:<researchPort>`; `st-research ads`, `page-text`, `status` and `st-research mcp` (stdio) are clients of it | An HTTP MCP URL as the only door: the agentes.chat custom connector is called from the agentes server, not the sandbox, so it cannot reach server loopback unless that server is self-hosted with loopback opened |
-| 2. Egress confinement | three layers. Unit: `IPAddressDeny=any`, `IPAddressAllow=localhost`. Kernel: an nft table `inet st_research` that lets the research uid send on loopback only to the proxy ports. Service: fails every browser request that is not `https`, port 443, a DNS name and `isAllowed`, and discards a page whose document did not arrive through a proxy port | A fetch-and-check HTTP client: `curl` gets `403` from the Ad Library. Trusting the PAC alone: its non-chosen hosts go `DIRECT`, which would make the tool an open browser |
-| 3. Own Chrome, no stored session | new unprivileged user; the policy-governed binary `/opt/google/chrome/chrome` with its sandbox on; headless, private CDP pipe, no debug port; profile under the unit's `/run` directory, deleted at every start and stop (revised after criteria review: a persistent profile would store cookies) | Reusing the supervisor's proof Chrome: research load and page content would share the process that proves the route. Driving the agents' Chrome: third-party runner, must not be patched. Meta Ad Library API: returns non-EU ads only when political or social-issue, so Brazilian commercial ads are missing |
+| 2. Egress confinement | three layers. Unit: `IPAddressDeny=any`, `IPAddressAllow=localhost`. Kernel: an nft table `inet st_research` that lets the research uid open loopback connections only to the configured proxy ports (replies on established connections pass). Service: fails every browser request that is not `https`, port 443, a DNS name and `isAllowed`, and discards a page whose document did not arrive through a proxy port | A fetch-and-check HTTP client: `curl` gets `403` from the Ad Library. Trusting the PAC alone: its non-chosen hosts go `DIRECT`, which would make the tool an open browser |
+| 3. Own Chrome, no stored session | new unprivileged user; the policy-governed binary `/opt/google/chrome/chrome` with its sandbox on; headless, private CDP pipe, no debug port; profile on a private memory file system capped at 256 MB, deleted at every start and stop (revised after criteria review: a persistent profile would store cookies) | Reusing the supervisor's proof Chrome: research load and page content would share the process that proves the route. Driving the agents' Chrome: third-party runner, must not be patched. Meta Ad Library API: returns non-EU ads only when political or social-issue, so Brazilian commercial ads are missing |
 | 4. Watchdog outside the supervisor | `social-tunnel-domains-watchdog.timer` runs a root oneshot: `systemctl reset-failed` then `start`, with waits of 5, 15 and 60 minutes | `Restart=always` with no start limit: an unprovable forward would restart every 65 seconds forever. Extending `-recover`: it is gated on the SSH unit being failed, which it is not in this case |
 | 5. Consumer result travels in the status reply | optional `consumer` object in the `devices-v1 status` reply; old clients ignore it | A new SSH command for the tunnel user: widens the narrow server access of invariant 4 |
 | 6. New dependency | official MCP TypeScript SDK, pinned exactly, used only by `st-research mcp` | Hand-written JSON-RPC: the 2026-07-28 spec removed sessions and the GET stream; tracking that by hand is drift |
@@ -107,7 +107,7 @@ A supervisor that hit the start limit is started again without a human, and the 
 **Acceptance Criteria**
 
 3. WHEN `social-tunnel-domains.service` is `failed` with main exit status 75, the SSH unit is active, the provisioning and recovery units are not running and the inhibit flag is absent THEN the watchdog SHALL run `reset-failed` and then `start` on that unit.
-4. IF the unit's main exit status is not 75, the SSH unit is not active, or the provisioning or recovery unit is running THEN the watchdog SHALL start nothing.
+4. IF the unit's main exit status is not 75, the SSH unit is not active, the provisioning or recovery unit is running, or a `st-domains-reprovision` process exists THEN the watchdog SHALL start nothing.
 5. WHILE `/run/social-tunnel-domains-provision-inhibited` exists the watchdog SHALL start nothing.
 6. IF the unit fails again after a watchdog start THEN the watchdog SHALL wait 5, then 15, then 60 minutes between further starts, SHALL make at most 6 starts in 24 hours, and SHALL return to 5 minutes after the unit has stayed active for 60 minutes; it keeps this state in a root-only file under `/run`.
 7. WHILE `social-tunnel-domains.service` is `failed` the health check SHALL exit non-zero with reason `supervisor_failed` and SHALL send no heartbeat.
@@ -140,11 +140,11 @@ An agent gets the text of an allowlisted page in one bounded JSON object.
 16. The service SHALL remove control characters, bidirectional controls and Unicode tag characters from every string field it returns.
 17. IF the request body is not one JSON object with only the listed fields, or `max_chars` is outside 1-20000, or `offset` is below 0 THEN the service SHALL answer `invalid_input` and SHALL make no network request.
 18. IF the URL is not `https`, carries a port, userinfo or an IP literal, names `localhost`, or its host is not on the served allowlist THEN the service SHALL answer `not_allowlisted` and SHALL make no network request.
-19. IF the research Chrome, in any page, frame, popup or worker, requests a URL that is not `https` on port 443 to a DNS name on the served allowlist THEN the service SHALL fail that request; `data:`, `blob:` and `about:` URLs are exempt.
+19. The service SHALL let a browser request continue only when its URL is `https`, uses port 443, names a DNS host and that host is on the served allowlist, or when its URL is `data:`, `blob:` or `about:`; it SHALL fail every other request from any page, frame, popup or worker.
 20. IF the request filter itself fails THEN the service SHALL fail the request it was judging and SHALL answer the call with exit-1 outcome `internal`, never page text.
 21. IF the page's main document did not arrive from `127.0.0.1` on a proxy port THEN the service SHALL answer `tunnel_down` with no page text.
-22. The research unit SHALL allow network traffic to loopback only, SHALL run as an unprivileged user with no capabilities and no new privileges, and SHALL depend on a guard that limits that user's loopback traffic to the proxy ports.
-23. The service SHALL launch the policy-governed Chrome binary with its sandbox on, with no proxy flag, with its error output discarded, and with a profile under the unit's `/run` directory that it deletes at every start and stop.
+22. The research unit SHALL allow network traffic to loopback only, SHALL run as an unprivileged user with no capabilities and no new privileges, and SHALL depend on a guard that limits that user's new loopback connections to the configured proxy ports while letting replies on connections made to the service pass.
+23. The service SHALL launch the policy-governed Chrome binary with its sandbox on, with no proxy flag, with its error output discarded, with its disk cache capped at 32 MB, and with a profile on a private memory file system capped at 256 MB that it deletes at every start and stop.
 24. IF every proxy port refuses or the proxy answers `CONNECT` with an error THEN the service SHALL answer `tunnel_down`.
 25. IF the service cannot read the served allowlist THEN it SHALL answer `tunnel_down` to every call and SHALL start no navigation.
 26. The service SHALL run one navigation at a time, start navigations at least 10 seconds apart and allow at most 30 in any 60 minutes; IF a call exceeds this THEN it SHALL answer `rate_limited` with `retry_after_s`; calls refused as `invalid_input` or `not_allowlisted` SHALL not count.
@@ -186,7 +186,7 @@ An agent whose runner loads stdio MCP servers calls the tools natively.
 | ID | Slice | Criteria | Status |
 | --- | --- | --- | --- |
 | DOC-01 | S1 | 1, 2 | Implementing |
-| REL-01 | S2 | 3, 4, 5, 6, 7, 8, 9 | Pending |
+| REL-01 | S2 | 3, 4, 5, 6, 7, 8, 9 | Implementing |
 | REL-02 | S3 | 10, 11, 12, 13, 14 | Pending |
 | RES-01 | S4 | 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34 | Pending |
 | RES-02 | S5 | 35, 36, 37 | Pending |
@@ -217,6 +217,7 @@ An agent whose runner loads stdio MCP servers calls the tools natively.
 | Rate limits | 1 at a time, 10 s apart, 30 per hour | Low volume protects the home IP and the account | y - user delegated (relayed, see Approval) |
 | Alert channel | The existing Better Stack heartbeat | Already in the package; no new secret | y - user delegated (relayed, see Approval) |
 | Research port | One loopback port set at provisioning, outside the ephemeral range | Same rule as the proxy port | n |
+| Guard ports when a Mac is added | The operator lists every slot's port in the research config and restarts the guard | Same manual step as the health config's port list | n |
 | Served allowlist source | The mandatory Chrome policy file the supervisor writes | Single source already proven by the supervisor | n |
 | `systemd` egress filter | `IPAddressDeny=`/`IPAddressAllow=` work in the server's systemd for this unit | To verify in current docs and on a disposable guest before relying on it | n |
 
@@ -224,12 +225,12 @@ An agent whose runner loads stdio MCP servers calls the tools natively.
 
 | # | Kind | Question | Until answered |
 | --- | --- | --- | --- |
-| 1 | blocks | Does headless Chrome through the tunnel load the Ad Library without a login? Needs one approved read-only trial | Criteria 24-26 and door 3 stay unproven; `page_text` on other pages is unaffected |
+| 1 | blocks | Does headless Chrome through the tunnel load the Ad Library without a login? Needs one approved read-only trial | Criteria 35-37 and door 3 stay unproven; `page_text` on other pages is unaffected |
 | 2 | blocks go-live | Can an agent in the runner call a local command or a stdio MCP server (`agentes-runner doctor` shows what agents get), and is the agentes.chat server self-hosted? | Decides CLI only, stdio MCP, or an HTTP connector; build order S4 before S6 is safe either way |
 | 3 | open | Does the owner want a signed-in research browser later? It needs a stored session, so a waiver of "no cookies stored" | Pages behind a login answer `login_required` |
-| 5 | blocks go-live | On the server, as the research uid: an external address, another loopback port and a unix socket of another service must fail, and a proxy port must work | Criterion 22 is proven only as file text until then |
-| 6 | blocks go-live | Real systemd behaviour: `reset-failed` clears the start limit, `systemctl is-active` works inside the health unit's sandbox, the health state directory persists | Criteria 3, 7, 8, 9 are proven against a stub `systemctl` only |
-| 4 | open | Is the Better Stack heartbeat configured on the server? | Without it criterion 6 changes only the journal and `systemctl` state |
+| 5 | blocks go-live | On the server, as the research uid: an external address, another loopback port and a unix socket of another service must fail, a proxy port must work, and a client in the agent sandbox must get a full reply from the service | Criterion 22 is proven only as file text until then |
+| 6 | blocks go-live | Real systemd behaviour: a unit stopped by the start limit still reports `ExecMainStatus` 75, `reset-failed` clears the limit, `systemctl is-active` works inside the health unit's sandbox, the health state directory persists, and the research unit's memory file system accepts its size option | Criteria 3, 7, 8, 9 are proven against a stub `systemctl` only |
+| 4 | open | Is the Better Stack heartbeat configured on the server? | Without it criteria 7 and 8 change only the journal and `systemctl` state |
 
 ## Approval
 
