@@ -1,0 +1,44 @@
+[Unit]
+Description=Social Tunnel research service (read-only, allowlisted, loopback only)
+After=social-tunnel-research-guard.service social-tunnel-domains.service
+Requires=social-tunnel-research-guard.service
+StartLimitIntervalSec=10min
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=st_research
+Group=st_research
+EnvironmentFile=/etc/social-tunnel-research/research.conf
+ExecStart=/usr/local/bin/st-research serve
+Restart=on-failure
+RestartSec=10s
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+# No way out but loopback: the home proxy behind the tunnel ports decides what is reachable.
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+# The browser profile lives in memory only, capped, and is gone when the unit stops.
+TemporaryFileSystem=/var/lib/st-research:size=256m,mode=1777,nodev,nosuid
+InaccessiblePaths=-/run/dbus -/run/docker.sock -/run/containerd -/run/social-tunnel-domains
+MemoryMax=1500M
+TasksMax=400
+KillMode=control-group
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

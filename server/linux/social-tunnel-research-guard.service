@@ -1,0 +1,13 @@
+[Unit]
+Description=Limit the Social Tunnel research account to the tunnel ports on loopback
+Before=social-tunnel-research.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/social-tunnel-research/research.conf
+ExecStart=/usr/local/sbin/st-research-guard start
+ExecStop=/usr/local/sbin/st-research-guard stop
+
+[Install]
+WantedBy=multi-user.target

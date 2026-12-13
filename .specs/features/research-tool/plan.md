@@ -39,7 +39,7 @@ flowchart TD
 | domain | new term: `research service` - a server-side process that reads allowlisted pages with its own Chrome and returns text; lives in `server/` |
 | domain | existing term: `MCP server` in README and the threat model meant a home-side `status`/`doctor`/`restart` tool; this plan adds a server-side research tool and leaves the home-side one unbuilt |
 | domain | existing term: `egress` hop meant "first allowlist entry connects"; now means "one allowlist name connects". The tray and `doctor --json` readers branch on `ok`/`failed` only |
-| stored data | nothing to migrate; new files live under `/run` only (browser profile, consumer result, watchdog state) plus the health unit's small state file |
+| stored data | nothing to migrate; new files live under `/run` (consumer result, watchdog state) and in the research unit's private memory file system mounted at `/var/lib/st-research` (browser profile), plus the health unit's small state file |
 | server package | a fourth binary (`st-research`), three new scripts (watchdog, consumer probe, research guard) and their units; the health unit gains `StateDirectory=` and the health script two checks; `st-domains-reprovision` is unchanged |
 | safety invariants | all five kept. New server listener is on server loopback; invariant 2 (no listener at home) is untouched |
 
@@ -188,9 +188,9 @@ An agent whose runner loads stdio MCP servers calls the tools natively.
 | DOC-01 | S1 | 1, 2 | Implementing |
 | REL-01 | S2 | 3, 4, 5, 6, 7, 8, 9 | Implementing |
 | REL-02 | S3 | 10, 11, 12, 13, 14 | Implementing |
-| RES-01 | S4 | 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34 | Pending |
-| RES-02 | S5 | 35, 36, 37 | Pending |
-| RES-03 | S6 | 38 | Pending |
+| RES-01 | S4 | 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34 | Implementing |
+| RES-02 | S5 | 35, 36, 37 | Implementing |
+| RES-03 | S6 | 38 | Implementing |
 
 ## Out of scope
 

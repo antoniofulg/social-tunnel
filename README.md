@@ -125,7 +125,8 @@ The full threat model is in [docs/security/threat-model.md](docs/security/threat
 | Protected server package (Linux) | Done; installed by hand as root |
 | `setup` (key, server side, PAC) and `install` | Planned |
 | Signed builds, npm and Homebrew | Planned |
-| MCP server | Later |
+| Research tool for server agents (`st-research`: CLI and stdio MCP, read-only) | Works; install it by hand, see [server/linux/README.md](server/linux/README.md#research-service-optional) |
+| MCP server for the home CLI | Later |
 
 ## Install
 

@@ -12,55 +12,55 @@ Plan: `.specs/features/research-tool/plan.md`
 
 ## Checks
 
-### S1 - `doctor` egress tells the truth
+### S1 - `doctor` egress tells the truth ✓
 
-**C1** ✓ - `egress` tries the first 8 allowlist entries, each as written and with `www.`, and passes naming the first name in list order that resolves and connects on 443 (DOC-01, AC 1)
+**C1** - `egress` tries the first 8 allowlist entries, each as written and with `www.`, and passes naming the first name in list order that resolves and connects on 443 (DOC-01, AC 1)
 Proof: run doctor | (pass) [RT1] the egress hop passes on the first allowlist name that resolves and connects, trying www. too, and names it
 
-**C2** ✓ - With no reachable name `egress` fails within one connect timeout and its detail states the number of names tried (16 for 8 entries) (DOC-01, AC 2)
+**C2** - With no reachable name `egress` fails within one connect timeout and its detail states the number of names tried (16 for 8 entries) (DOC-01, AC 2)
 Proof: run doctor | (pass) [RT2] the egress hop fails within one timeout after at most 8 entries and says how many names it tried
 
-### S2 - the supervisor recovers and a stuck one alerts
+### S2 - the supervisor recovers and a stuck one alerts ✓
 
-**C3** ✓ - Supervisor `failed` with exit status 75, SSH unit active, provisioning and recovery idle, no inhibit flag: the watchdog runs `reset-failed` then `start` on `social-tunnel-domains.service`, in that order (REL-01, AC 3)
+**C3** - Supervisor `failed` with exit status 75, SSH unit active, provisioning and recovery idle, no inhibit flag: the watchdog runs `reset-failed` then `start` on `social-tunnel-domains.service`, in that order (REL-01, AC 3)
 Proof: run server | (pass) [RT3] the watchdog clears and starts a supervisor that failed with status 75
 
-**C4** ✓ - Exit status other than 75, SSH unit not active, provisioning running, recovery running, or a `st-domains-reprovision` process: the watchdog calls no `reset-failed` and no `start` (REL-01, SEC-012, AC 4)
+**C4** - Exit status other than 75, SSH unit not active, provisioning running, recovery running, or a `st-domains-reprovision` process: the watchdog calls no `reset-failed` and no `start` (REL-01, SEC-012, AC 4)
 Proof: run server | (pass) [RT4] the watchdog starts nothing for another exit status, a stopped ssh unit or a running provision or recovery
 
-**C5** ✓ - With the inhibit flag present the watchdog calls no `reset-failed` and no `start` (REL-01, AC 5)
+**C5** - With the inhibit flag present the watchdog calls no `reset-failed` and no `start` (REL-01, AC 5)
 Proof: run server | (pass) [RT5] the watchdog starts nothing while the inhibit flag exists
 
-**C6** ✓ - Repeated failures are started after 5, 15, then 60 minutes; start 7 within 24 hours is refused; after 60 minutes active the wait is 5 again; the state file is mode 0600 (REL-01, AC 6)
+**C6** - Repeated failures are started after 5, 15, then 60 minutes; start 7 within 24 hours is refused; after 60 minutes active the wait is 5 again; the state file is mode 0600 (REL-01, AC 6)
 Proof: run server | (pass) [RT6] the watchdog waits 5, 15 then 60 minutes, stops at 6 starts a day and resets after 60 minutes active
 
-**C7** ✓ - Supervisor `failed` with an `ok` proxy probe: health exits 1, prints `supervisor_failed` and makes no heartbeat request (REL-01, SEC-010, AC 7)
+**C7** - Supervisor `failed` with an `ok` proxy probe: health exits 1, prints `supervisor_failed` and makes no heartbeat request (REL-01, SEC-010, AC 7)
 Proof: run server | (pass) [RT7] health exits non-zero with supervisor_failed and sends no heartbeat while the supervisor is failed
 
-**C8** ✓ - `systemctl` failing, or a state of `activating` or `inactive`: health exits 1, prints `supervisor_state_unknown` and makes no heartbeat request; state `active` sends the heartbeat (REL-01, SEC-010, AC 8)
+**C8** - `systemctl` failing, or a state of `activating` or `inactive`: health exits 1, prints `supervisor_state_unknown` and makes no heartbeat request; state `active` sends the heartbeat (REL-01, SEC-010, AC 8)
 Proof: run server | (pass) [RT8] health treats an unreadable or other unit state as supervisor_state_unknown and sends no heartbeat
 
-**C9** ✓ - The same failure lines are written on run 1, not on a run 59 minutes later, again at 60 minutes, and at once when the lines change (REL-01, AC 9)
+**C9** - The same failure lines are written on run 1, not on a run 59 minutes later, again at 60 minutes, and at once when the lines change (REL-01, AC 9)
 Proof: run server | (pass) [RT9] health writes unchanged failure lines once, then at most once per hour
 
-### S3 - `doctor` proves the consumer's side
+### S3 - `doctor` proves the consumer's side ✓
 
-**C10** ✓ - The probe runs `systemd-run` with `--uid=<user>`, `--slice=<slice>`, `--wait`, `--collect` and the fixed `curl` argument list as separate arguments, under a 30-second limit, plus the same `curl` as itself (REL-02, SEC-011, AC 10)
+**C10** - The probe runs `systemd-run` with `--uid=<user>`, `--slice=<slice>`, `--wait`, `--collect` and the fixed `curl` argument list as separate arguments, under a 30-second limit, plus the same `curl` as itself (REL-02, SEC-011, AC 10)
 Proof: run server | (pass) [RT10] the consumer probe runs one fixed HEAD as itself and one as the configured user in its slice
 
-**C11** ✓ - Both succeed: `ok`. Only its own succeeds: `failed` / `consumer_blocked`. Its own fails: `unknown` / `tunnel_down` (REL-02, AC 11)
+**C11** - Both succeed: `ok`. Only its own succeeds: `failed` / `consumer_blocked`. Its own fails: `unknown` / `tunnel_down` (REL-02, AC 11)
 Proof: run server | (pass) [RT11] the consumer probe records ok, consumer_blocked or tunnel_down from the two probes
 
-**C12** ✓ - User `root`, `0`, `1000`, `-x`, `a;b`, `../a`, empty, or a slice not ending in `.slice` or holding `/` or a space: no command runs and the record is `failed` / `invalid_config` (REL-02, SEC-011, AC 12)
+**C12** - User `root`, `0`, `1000`, `-x`, `a;b`, `../a`, empty, or a slice not ending in `.slice` or holding `/` or a space: no command runs and the record is `failed` / `invalid_config` (REL-02, SEC-011, AC 12)
 Proof: run server | (pass) [RT12] the consumer probe refuses root, numeric, option-like and malformed names with invalid_config
 
-**C13** ✓ - The status reply has `consumer` {`state`, `reason`, `ageSeconds`} for a valid root-owned file; it has no `consumer` key for a missing file, a symlink, a file over 512 bytes, a foreign owner, or an unknown state or reason; age is clamped to 0-86400 (REL-02, AC 13)
+**C13** - The status reply has `consumer` {`state`, `reason`, `ageSeconds`} for a valid root-owned file; it has no `consumer` key for a missing file, a symlink, a file over 512 bytes, a foreign owner, or an unknown state or reason; age is clamped to 0-86400 (REL-02, AC 13)
 Proof: run server | (pass) [RT13] devices status carries a valid consumer result with its age and omits anything else
 
-**C14** ✓ - `doctor` shows `consumer` `ok`; `failed` exit 10 with the sandbox-firewall fix for `consumer_blocked`; `failed` with the health-config fix for `invalid_config`; `skipped` for `unknown`, absent, or age 901 (REL-02, AC 14)
+**C14** - `doctor` shows `consumer` `ok`; `failed` exit 10 with the sandbox-firewall fix for `consumer_blocked`; `failed` with the health-config fix for `invalid_config`; `skipped` for `unknown`, absent, or age 901 (REL-02, AC 14)
 Proof: run doctor | (pass) [RT14] doctor shows the consumer hop as ok, failed with the matching fix, or skipped when unknown, absent or stale
 
-### S4 - one command returns a page's text
+### S4 - one command returns a page's text ✓
 
 **C15** - `page_text` returns `text` cut to `max_chars` from `offset` (default 6000), `truncated`, `next_offset` and `untrusted: true` (RES-01, AC 15)
 Proof: run research | (pass) [RT15] page_text returns bounded text from offset, flagged untrusted
@@ -122,7 +122,7 @@ Proof: run research | (pass) [RT33] the CLI prints one JSON object and maps each
 **C34** - `status` returns `tunnel: up`, `budget_remaining` (30 minus navigations in the last 60 minutes) and `retry_after_s`, with zero navigations; a refused proxy port gives `tunnel: down` and outcome `tunnel_down` (RES-01, AC 34)
 Proof: run research | (pass) [RT34] status reports the tunnel and the remaining budget without navigating
 
-### S5 - Ad Library search as rows
+### S5 - Ad Library search as rows ✓
 
 **C35** - The navigated URL has host `www.facebook.com`, path `/ads/library/`, and a `q` parameter that decodes to the exact query, including `&`, `#`, `/` and `?`; at most `limit` ads return, each with `id`, `page_name`, `started`, `platforms`, `text` (max 300) and `link_domain` (RES-02, AC 35)
 Proof: run research | (pass) [RT35] ad_library_search builds its own URL and returns at most limit compact rows
@@ -133,7 +133,7 @@ Proof: run research | (pass) [RT36] ad_library_search refuses bad input without 
 **C37** - A result page that yields no rows answers `extract_failed` with no `ads` field (RES-02, AC 37)
 Proof: run research | (pass) [RT37] an unreadable result page answers extract_failed with no ads
 
-### S6 - the same tools over MCP
+### S6 - the same tools over MCP ✓
 
 **C38** - `st-research mcp` lists exactly `page_text`, `ad_library_search` and `status`; a `page_text` call returns the same JSON as the service, and a refused call returns the same outcome flagged as an error (RES-03, AC 38)
 Proof: run research | (pass) [RT38] the stdio MCP server lists three tools and returns the service's result

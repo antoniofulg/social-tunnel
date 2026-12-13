@@ -10,3 +10,4 @@ for tool in supervisor command direct-witness; do
   case $tool in supervisor) entry=domain-linux-supervisor ;; *) entry=domain-$tool ;; esac
   bun build --compile --target="$target" "server/$entry.ts" --outfile "$out/st-domains-$tool"
 done
+bun build --compile --target="$target" server/research.ts --outfile "$out/st-research"
