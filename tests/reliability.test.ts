@@ -142,6 +142,27 @@ test("[RT7] health exits non-zero with supervisor_failed and sends no heartbeat 
   expect(down.beats).toBe(0);
 });
 
+test("[RT7] health takes the supervisor state from the file its unit's root step wrote", () => {
+  // Inside the unit the dynamic user cannot ask systemd: there `systemctl` answers nothing.
+  const sys = systemd({ "social-tunnel-domains.service": "" });
+  const run = (state: string | null) => {
+    const dir = tmp();
+    if (state !== null) writeFileSync(join(dir, "supervisor"), state);
+    const out = Bun.spawnSync(["bash", join(LINUX, "st-domains-health")], { env: { PATH: `${sys.dir}:/usr/bin:/bin`, ST_PROBE_HOST: "www.instagram.com",
+      ST_PROXY_PORT: "8888", ST_POLICY_FILE: join(sys.dir, "none"), CREDENTIALS_DIRECTORY: sys.dir, RUNTIME_DIRECTORY: dir } });
+    return { code: out.exitCode, err: out.stderr.toString() };
+  };
+  health(sys, "0/200/200"); // installs the curl stub that answers a healthy tunnel
+  expect(run("active\n")).toEqual({ code: 0, err: "" });
+  expect(run("failed\n").err).toContain("supervisor_failed");
+  expect(run("inactive\n").err).toContain("supervisor_state_unknown");
+  expect(run("").err).toContain("supervisor_state_unknown");
+  expect(run(null).err).toContain("supervisor_state_unknown");
+  const unit = readFileSync(join(LINUX, "social-tunnel-domains-health.service"), "utf8");
+  expect(unit).toContain("ExecStartPre=+/bin/sh -c '/usr/bin/systemctl is-active social-tunnel-domains.service > /run/social-tunnel-domains-health/supervisor; exit 0'");
+  expect(unit).toContain("RuntimeDirectory=social-tunnel-domains-health");
+});
+
 test("[RT8] health treats an unreadable or other unit state as supervisor_state_unknown and sends no heartbeat", () => {
   for (const state of ["activating", "inactive", "deactivating"]) {
     const sys = systemd({ [A]: state });

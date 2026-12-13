@@ -43,7 +43,14 @@ for p in "${ports[@]}"; do
 done
 
 # A forward can answer while the supervisor that guards it is down. That is not healthy.
-supervisor=$(systemctl is-active social-tunnel-domains.service 2>/dev/null) || true
+# This check runs as a dynamic user, which the system bus refuses, so the unit's root step asks
+# systemd and leaves the answer in the runtime directory. Without that file, ask directly.
+asked=${RUNTIME_DIRECTORY:+$RUNTIME_DIRECTORY/supervisor}
+if [[ -n $asked && -f $asked && ! -L $asked ]]; then
+  supervisor=$(head -c 32 "$asked" | head -n 1)
+else
+  supervisor=$(systemctl is-active social-tunnel-domains.service 2>/dev/null) || true
+fi
 case $supervisor in
   active) ;;
   failed) status=supervisor_failed; lines+=('Social Tunnel health: supervisor_failed (social-tunnel-domains.service is failed)') ;;

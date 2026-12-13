@@ -5,7 +5,10 @@ Description=Check Social Tunnel through the protected loopback proxy
 Type=oneshot
 EnvironmentFile=/etc/social-tunnel-domains/health.conf
 LoadCredential=social-tunnel-heartbeat.url
+# "+" runs this one step as root: the dynamic user below cannot ask systemd for a unit's state.
+ExecStartPre=+/bin/sh -c '/usr/bin/systemctl is-active social-tunnel-domains.service > /run/social-tunnel-domains-health/supervisor; exit 0'
 ExecStart=/usr/local/sbin/st-domains-health
+RuntimeDirectory=social-tunnel-domains-health
 DynamicUser=yes
 StateDirectory=social-tunnel-domains-health
 NoNewPrivileges=yes
