@@ -7,7 +7,7 @@
 //   st-research mcp                        the same three tools as a stdio MCP server
 import { spawn } from "node:child_process";
 import { createPublicKey, generateKeyPairSync, randomBytes, sign as signData, verify as verifyData } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
@@ -84,6 +84,8 @@ export function researchRuntime(o: RuntimeOptions) {
   const key = generateKeyPairSync("ed25519");
   if (o.keyFile) {
     writeFileSync(`${o.keyFile}.tmp`, key.publicKey.export({ type: "spki", format: "pem" }), { mode: 0o644 });
+    // The unit's umask keeps files private; this one is public by design.
+    chmodSync(`${o.keyFile}.tmp`, 0o644);
     renameSync(`${o.keyFile}.tmp`, o.keyFile);
   }
   const service = createResearchService({ browser, policy, listening, log: o.log, sign: (data) => signData(null, Buffer.from(data), key.privateKey).toString("base64") });

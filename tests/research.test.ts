@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { createServer } from "node:http";
+import { statSync } from "node:fs";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
@@ -480,7 +481,11 @@ test("[RT30] a reply counts only when the running service signed it", async () =
   const policyFile = join(dir, "social-tunnel.json");
   writeFileSync(policyFile, POLICY);
   const chrome = fakeChrome();
-  const runtime = researchRuntime({ root: tmp(), policyFile, keyFile, launch: () => ({ input: chrome.input, output: chrome.output, kill() {} }), log() {}, onLost() {} });
+  // The unit runs with a private umask; the public key must be readable by the callers all the same.
+  const umask = process.umask(0o077);
+  let runtime: ReturnType<typeof researchRuntime>;
+  try { runtime = researchRuntime({ root: tmp(), policyFile, keyFile, launch: () => ({ input: chrome.input, output: chrome.output, kill() {} }), log() {}, onLost() {} }); } finally { process.umask(umask); }
+  expect(statSync(keyFile).mode & 0o777).toBe(0o644);
   const listener = await runtime.service.listen(0);
   const readKey = () => readReplyKey(keyFile);
   const pem = readKey()!;
