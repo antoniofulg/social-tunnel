@@ -6,7 +6,8 @@
 //   st-research status
 //   st-research mcp                        the same three tools as a stdio MCP server
 import { spawn } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { createPublicKey, generateKeyPairSync, randomBytes, sign as signData, verify as verifyData } from "node:crypto";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
@@ -14,11 +15,13 @@ import pkg from "../package.json";
 import { CHROME } from "./domain-linux-platform";
 import { openResearchBrowser } from "./research-browser";
 import { allowedUrl, EXIT_CODE, parseServedPolicy, type Outcome } from "./research-core";
-import { createResearchService, type Reply } from "./research-service";
+import { createResearchService, signedText, type Reply } from "./research-service";
 
 export const DEFAULT_PORT = 8890;
 const VERSION: string = pkg.version;
 export const PROFILE_ROOT = "/var/lib/st-research";
+// Where the running service leaves the public half of its reply key. Only its own account can write there.
+export const KEY_FILE = "/run/social-tunnel-research/reply.pub";
 const POLICY_FILE = "/etc/opt/chrome/policies/managed/social-tunnel.json";
 
 // The same Chrome binary the mandatory policy governs, with its sandbox on and no proxy of its own:
@@ -58,6 +61,8 @@ export interface ChromeHandle { input: Writable; output: Readable; kill(): void 
 export interface RuntimeOptions {
   root: string;
   policyFile: string;
+  // Where to publish the reply key. Without it replies are unsigned and the clients refuse them.
+  keyFile?: string;
   launch(spec: ReturnType<typeof chromeLaunch>): ChromeHandle;
   log(line: string): void;
   onLost(): void;
@@ -75,8 +80,14 @@ export function researchRuntime(o: RuntimeOptions) {
     proxyPorts: () => policy()?.ports ?? [],
     onLost: o.onLost,
   });
-  const service = createResearchService({ browser, policy, listening, log: o.log });
-  const stop = () => { chrome.kill(); try { resetProfile(o.root); } catch {} };
+  // A new key for every run. A process that takes the port while the service is down cannot sign with it.
+  const key = generateKeyPairSync("ed25519");
+  if (o.keyFile) {
+    writeFileSync(`${o.keyFile}.tmp`, key.publicKey.export({ type: "spki", format: "pem" }), { mode: 0o644 });
+    renameSync(`${o.keyFile}.tmp`, o.keyFile);
+  }
+  const service = createResearchService({ browser, policy, listening, log: o.log, sign: (data) => signData(null, Buffer.from(data), key.privateKey).toString("base64") });
+  const stop = () => { chrome.kill(); try { resetProfile(o.root); } catch {} if (o.keyFile) rmSync(o.keyFile, { force: true }); };
   return { service, stop };
 }
 
@@ -87,6 +98,7 @@ async function serve(env: NodeJS.ProcessEnv): Promise<number> {
   const runtime = researchRuntime({
     root: env.ST_RESEARCH_PROFILE ?? PROFILE_ROOT,
     policyFile: env.ST_POLICY_FILE ?? POLICY_FILE,
+    keyFile: env.ST_RESEARCH_KEY ?? KEY_FILE,
     launch(spec) {
       const chrome = spawn(spec.file, spec.args, { ...spec.options, stdio: [...spec.options.stdio] });
       chrome.once("exit", () => { console.error("st-research: the research browser stopped"); end(1); });
@@ -104,14 +116,27 @@ async function serve(env: NodeJS.ProcessEnv): Promise<number> {
   return new Promise(() => {});
 }
 
-export interface CliIo { fetch: typeof fetch; env: Record<string, string | undefined>; write(text: string): void }
+export interface CliIo { fetch: typeof fetch; env: Record<string, string | undefined>; write(text: string): void; readKey?: () => string | null }
 
-// One request to the local service. Anything but a well-formed reply is `internal`.
-export async function callService(fetcher: typeof fetch, port: number, path: string, body: Record<string, unknown>): Promise<Reply> {
+// The running service's public reply key, or null when there is none to read.
+export const readReplyKey = (file = KEY_FILE) => { try { return readFileSync(file, "utf8"); } catch { return null; } };
+
+// One request to the local service. The reply counts only when the running service signed it:
+// the port alone proves nothing, because any local process may listen on it while the service is down.
+export async function callService(fetcher: typeof fetch, port: number, path: string, body: Record<string, unknown>, readKey: () => string | null = readReplyKey): Promise<Reply> {
   try {
-    const response = await fetcher(`http://127.0.0.1:${port}${path}`, { method: "POST", headers: { "content-type": "application/json" },
+    const pem = readKey();
+    if (pem === null) return { outcome: "internal", error: "service_unreachable" };
+    const key = createPublicKey(pem);
+    const nonce = randomBytes(16).toString("hex");
+    const response = await fetcher(`http://127.0.0.1:${port}${path}`, { method: "POST", headers: { "content-type": "application/json", "x-st-nonce": nonce },
       body: JSON.stringify(body), signal: AbortSignal.timeout(120_000), redirect: "error" });
-    const reply = await response.json() as Reply;
+    const text = await response.text();
+    const signature = response.headers.get("x-st-signature");
+    if (key.asymmetricKeyType !== "ed25519" || !signature || !verifyData(null, Buffer.from(signedText(nonce, path, text)), key, Buffer.from(signature, "base64"))) {
+      return { outcome: "internal", error: "unverified_reply" };
+    }
+    const reply = JSON.parse(text) as Reply;
     if (response.status !== 200 || typeof reply?.outcome !== "string" || !Object.hasOwn(EXIT_CODE, reply.outcome)) return { outcome: "internal", error: "unexpected_reply" };
     return reply;
   } catch {
@@ -150,7 +175,7 @@ export async function researchCli(argv: string[], io: CliIo): Promise<number> {
   else return usage();
   const port = portOf(flags.has("--port") ? String(flags.get("--port")) : io.env.ST_RESEARCH_PORT);
   if (port === null || Object.values(body).some((v) => typeof v === "number" && !Number.isFinite(v))) return usage();
-  return finish(await callService(io.fetch, port, path, body));
+  return finish(await callService(io.fetch, port, path, body, io.readKey));
 }
 
 async function mcp(env: NodeJS.ProcessEnv): Promise<number> {

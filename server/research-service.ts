@@ -15,7 +15,14 @@ export interface ServiceOptions {
   listening(port: number): Promise<boolean>;
   now?: () => number;
   log?: (line: string) => void;
+  // Signs what a reply's signature covers. With it, a client can tell this service from another
+  // process that took its port.
+  sign?: (data: string) => string;
 }
+
+// What a reply's signature covers: the caller's nonce, the path asked and the exact body sent back.
+export const signedText = (nonce: string, path: string, body: string) => `${nonce}\n${path}\n${body}`;
+export const NONCE = /^[0-9a-f]{32}$/;
 
 const AD_LIBRARY = "https://www.facebook.com/ads/library/";
 const LOGIN_PATH = /^\/(login|accounts\/login|checkpoint)(\/|\.php|$)/;
@@ -111,9 +118,11 @@ export function createResearchService(options: ServiceOptions) {
   // for loopback) is refused before a tool runs.
   function listen(port: number) {
     let authority = "";
-    const answer = (res: ServerResponse, code: number, body: unknown) => {
+    const answer = (res: ServerResponse, code: number, body: unknown, proof?: { nonce: unknown; path: string }) => {
       const text = JSON.stringify(body) + "\n";
-      res.writeHead(code, { "content-type": "application/json", "content-length": Buffer.byteLength(text), "cache-control": "no-store", connection: "close" });
+      const signature = proof && options.sign && typeof proof.nonce === "string" && NONCE.test(proof.nonce) ? options.sign(signedText(proof.nonce, proof.path, text)) : undefined;
+      res.writeHead(code, { "content-type": "application/json", "content-length": Buffer.byteLength(text), "cache-control": "no-store", connection: "close",
+        ...(signature && { "x-st-signature": signature }) });
       res.end(text);
     };
     const server = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -137,7 +146,7 @@ export function createResearchService(options: ServiceOptions) {
         let body: unknown;
         try { body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"); } catch { body = null; }
         const run = typeof body === "object" && body !== null && !Array.isArray(body) ? tool(body as Json) : Promise.resolve<Reply>({ outcome: "invalid_input" });
-        run.catch((): Reply => ({ outcome: "internal" })).then((reply) => answer(res, 200, reply));
+        run.catch((): Reply => ({ outcome: "internal" })).then((reply) => answer(res, 200, reply, { nonce: req.headers["x-st-nonce"], path: req.url ?? "" }));
       });
     });
     server.headersTimeout = 5000;
