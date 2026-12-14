@@ -1,0 +1,34 @@
+#!/bin/bash
+# Root-only. The research account may open loopback connections to the tunnel's proxy ports and to
+# nothing else. Replies on connections made to its own service pass (established). This is its own
+# nft table: it changes no other rule. ST_GUARD_PATH is a test seam; the unit does not set it.
+set -euo pipefail
+export LC_ALL=C PATH=${ST_GUARD_PATH:-/usr/sbin:/usr/bin:/sbin:/bin}
+TABLE='inet st_research'
+case ${1:-} in
+  stop) nft delete table $TABLE 2>/dev/null || true; exit 0 ;;
+  start) ;;
+  *) echo 'usage: st-research-guard start|stop' >&2; exit 2 ;;
+esac
+user=${ST_RESEARCH_USER:-st_research}
+[[ $user =~ ^[a-z_][a-z0-9_-]{0,31}$ && $user != root ]] || { echo 'Social Tunnel research guard: invalid ST_RESEARCH_USER' >&2; exit 1; }
+uid=$(id -u "$user")
+[[ $uid =~ ^[1-9][0-9]{2,9}$ ]] || { echo 'Social Tunnel research guard: the research account needs an unprivileged numeric id' >&2; exit 1; }
+read -r -a ports <<<"${ST_PROXY_PORT:-}"
+(( ${#ports[@]} >= 1 && ${#ports[@]} <= 4 )) || { echo 'Social Tunnel research guard: ST_PROXY_PORT needs one to four ports' >&2; exit 1; }
+for p in "${ports[@]}"; do
+  [[ $p =~ ^[1-9][0-9]{0,4}$ ]] && (( p <= 65535 )) || { echo 'Social Tunnel research guard: invalid port in ST_PROXY_PORT' >&2; exit 1; }
+done
+list=$(IFS=,; echo "${ports[*]}")
+nft -f - <<RULES
+table $TABLE
+delete table $TABLE
+table $TABLE {
+  chain output {
+    type filter hook output priority filter; policy accept;
+    meta skuid $uid ct state established,related accept
+    meta skuid $uid oifname "lo" ip daddr 127.0.0.1 tcp dport { $list } accept
+    meta skuid $uid counter reject
+  }
+}
+RULES

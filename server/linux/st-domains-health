@@ -21,6 +21,7 @@ fi
 
 # Chrome moves to the next port only when one refuses the connection. A port that answers badly is down.
 status=probe_error
+lines=()
 for p in "${ports[@]}"; do
   rc=0
   result=$(curl -q --silent --output /dev/null --connect-timeout 5 --max-time 10 \
@@ -36,11 +37,43 @@ for p in "${ports[@]}"; do
     *) status=probe_error; result=unknown ;;
   esac
   [[ $status = ok ]] && break
-  printf 'Social Tunnel health: port %s %s (CONNECT/origin %s, curl %d)\n' "$p" "$status" "$result" "$rc" >&2
+  lines+=("$(printf 'Social Tunnel health: port %s %s (CONNECT/origin %s, curl %d)' "$p" "$status" "$result" "$rc")")
   # 7: the connection was refused.
   (( rc == 7 )) || break
 done
-[[ $status = ok ]] || exit 1
+
+# A forward can answer while the supervisor that guards it is down. That is not healthy.
+# This check runs as a dynamic user, which the system bus refuses, so the unit's root step asks
+# systemd and leaves the answer in the runtime directory. Without that file, ask directly.
+asked=${RUNTIME_DIRECTORY:+$RUNTIME_DIRECTORY/supervisor}
+if [[ -n $asked && -f $asked && ! -L $asked ]]; then
+  supervisor=$(head -c 32 "$asked" | head -n 1)
+else
+  supervisor=$(systemctl is-active social-tunnel-domains.service 2>/dev/null) || true
+fi
+case $supervisor in
+  active) ;;
+  failed) status=supervisor_failed; lines+=('Social Tunnel health: supervisor_failed (social-tunnel-domains.service is failed)') ;;
+  *) status=supervisor_state_unknown; lines+=('Social Tunnel health: supervisor_state_unknown (social-tunnel-domains.service is not active)') ;;
+esac
+
+# The same failure every minute fills the journal. Write it when it changes, then once an hour.
+last=${STATE_DIRECTORY:+$STATE_DIRECTORY/last-failure}
+now=${ST_HEALTH_NOW:-$(date +%s)}
+if [[ $status != ok ]]; then
+  signature=$(printf '%s\n' "${lines[@]}")
+  write=1
+  if [[ -n $last && -f $last && ! -L $last ]]; then
+    { read -r at; previous=$(cat); } < "$last" || true
+    [[ ${at:-} =~ ^[0-9]{1,12}$ && ${previous:-} == "$signature" ]] && (( now - at < 3600 )) && write=0
+  fi
+  if (( write )); then
+    printf '%s\n' "$signature" >&2
+    [[ -z $last ]] || printf '%s\n%s\n' "$now" "$signature" > "$last"
+  fi
+  exit 1
+fi
+[[ -z $last ]] || rm -f "$last"
 
 credential=${CREDENTIALS_DIRECTORY:-/run/credentials/social-tunnel-domains-health.service}/social-tunnel-heartbeat.url
 [[ -f $credential ]] || exit 0

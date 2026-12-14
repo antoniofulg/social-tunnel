@@ -1,0 +1,12 @@
+[Unit]
+Description=Check that the Social Tunnel consumer reaches the loopback proxy
+After=social-tunnel-domains.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/social-tunnel-domains/health.conf
+ExecStart=/usr/local/sbin/st-domains-consumer-probe
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+TimeoutStartSec=120

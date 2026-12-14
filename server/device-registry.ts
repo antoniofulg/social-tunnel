@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { HEARTBEAT_STALE_MS, INVITE_LIMIT, INVITE_TTL, deviceId, deviceKeys, deviceMode, deviceName, deviceRole, inviteId, proofMatches,
-  publicKeyBody, type DeviceKeys, type DeviceMode, type DeviceRole, type DeviceState, type FleetView, type JoinGrant } from "../src/device-protocol";
+  publicKeyBody, type DeviceKeys, type DeviceMode, type DeviceRole, type ConsumerView, type DeviceState, type FleetView, type JoinGrant } from "../src/device-protocol";
 import type { DeviceVerb } from "../src/domain-protocol";
 import { domainDigest, domainTag, domainUInt, wireObject } from "../src/domain-wire";
 import type { DeviceControl, FleetStatus } from "./domain-authority";
@@ -59,6 +59,8 @@ export interface RegistryOptions {
   // Ends every live SSH session of the slot. Called after its keys are gone.
   evict(slot: string): void;
   now?: () => number;
+  // The latest consumer-side probe result, when the server runs one.
+  consumer?: () => ConsumerView | null;
 }
 
 const ok = <T>(value: T) => ({ ok: true as const, value });
@@ -161,6 +163,7 @@ export function openDeviceRegistry(options: RegistryOptions) {
     const proven = live.find((d) => d.slot === fleet.provenSlot) ?? null;
     const active = proven ?? routed[0] ?? null;
     const desired = desiredPorts();
+    const consumer = options.consumer?.() ?? null;
     return {
       devices: state.devices.map((d, i) => {
         const beat = heartbeats.get(d.slot);
@@ -175,6 +178,7 @@ export function openDeviceRegistry(options: RegistryOptions) {
       route: { state: !fleet.routePending && desired.join() === fleet.ports.join() ? "applied" : "pending", ports: [...fleet.ports] },
       domains: { revision: fleet.domains.revision, count: fleet.domains.domains.length },
       freeSlots: freeSlots().length,
+      ...(consumer && { consumer }),
     };
   }
 

@@ -1,6 +1,6 @@
 {
   "name": "social-tunnel",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "private": true,
   "description": "Route chosen domains from a server's browser through your home internet over an SSH reverse tunnel.",
   "type": "module",
@@ -16,8 +16,10 @@
     "build:sidecar": "bun app/scripts/build-sidecar.ts"
   },
   "dependencies": {
+    "@modelcontextprotocol/server": "2.5.0",
     "ssh2": "1.17.0",
-    "tldts": "7.5.5"
+    "tldts": "7.5.5",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/bun": "1.4.5",

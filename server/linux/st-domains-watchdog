@@ -1,0 +1,71 @@
+#!/bin/bash
+# Root-only. Starts the supervisor again after systemd's start limit left it failed.
+# It acts only on the supervisor's own restart request (exit status 75) and never while
+# provisioning, recovery or a maintenance stop owns the units. The ST_WATCHDOG_* variables
+# are test seams; the unit sets none of them.
+set -euo pipefail
+export LC_ALL=C PATH=${ST_WATCHDOG_PATH:-/usr/sbin:/usr/bin:/sbin:/bin}
+umask 077
+A=social-tunnel-domains.service
+U=social-tunnel-domains-sshd.service
+STATE=${ST_WATCHDOG_STATE:-/run/social-tunnel-domains-watchdog/state}
+INHIBIT=${ST_WATCHDOG_INHIBIT:-/run/social-tunnel-domains-provision-inhibited}
+now=${ST_WATCHDOG_NOW:-$(date +%s)}
+WAITS=(300 900 3600)
+DAY=86400
+MAX_STARTS=6
+
+# State: "<failures in a row> <active since, 0 if not> <start times of the last day...>".
+level=0 since=0 starts=()
+if [[ -f $STATE && ! -L $STATE ]] && read -r -a saved < "$STATE"; then
+  ok=1
+  for field in "${saved[@]}"; do [[ $field =~ ^[0-9]{1,12}$ ]] || ok=0; done
+  if (( ok && ${#saved[@]} >= 2 && ${#saved[@]} <= MAX_STARTS + 2 )); then
+    level=${saved[0]} since=${saved[1]} starts=("${saved[@]:2}")
+  fi
+fi
+save() {
+  printf '%s\n' "$level $since ${starts[*]:-}" > "$STATE.tmp"
+  mv -f "$STATE.tmp" "$STATE"
+}
+recent=()
+for t in "${starts[@]:-}"; do [[ -n $t ]] && (( now - t < DAY )) && recent+=("$t"); done
+starts=("${recent[@]:-}"); [[ -n ${starts[0]:-} ]] || starts=()
+
+[[ -e $INHIBIT || -L $INHIBIT ]] && exit 0
+
+if ! systemctl is-failed --quiet "$A"; then
+  if systemctl is-active --quiet "$A"; then
+    (( since > 0 )) || since=$now
+    # An hour of service earns the short wait again.
+    (( now - since >= 3600 )) && level=0
+  else
+    since=0
+  fi
+  save
+  exit 0
+fi
+since=0
+
+# Only the supervisor's own restart request is safe to repeat. Any other failure needs a person.
+status=$(systemctl show -p ExecMainStatus --value "$A") || status=
+if [[ $status != 75 ]]; then save; exit 0; fi
+if ! systemctl is-active --quiet "$U"; then save; exit 0; fi
+# The provisioning script also runs by hand, outside its unit.
+if pgrep -u 0 -f '(^|/)st-domains-reprovision( |$)' > /dev/null; then save; exit 0; fi
+for owner in social-tunnel-domains-provision.service social-tunnel-domains-recover.service; do
+  state=$(systemctl is-active "$owner") || true
+  case $state in active|activating|deactivating|reloading) save; exit 0 ;; esac
+done
+
+if (( ${#starts[@]} >= MAX_STARTS )); then save; exit 0; fi
+if (( level > 0 && ${#starts[@]} > 0 )); then
+  wait=${WAITS[$(( level > 3 ? 2 : level - 1 ))]}
+  if (( now - ${starts[${#starts[@]}-1]} < wait )); then save; exit 0; fi
+fi
+
+level=$(( level + 1 )) starts+=("$now")
+save
+echo "Social Tunnel watchdog: starting $A again after exit status 75 (start ${#starts[@]} of $MAX_STARTS in 24 hours)" >&2
+systemctl reset-failed "$A"
+systemctl start "$A" || echo "Social Tunnel watchdog: start of $A failed" >&2

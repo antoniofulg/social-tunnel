@@ -4,7 +4,7 @@ import type { Client, ClientChannel } from "ssh2";
 import { isRefusedAddress } from "./address-guard";
 import { loadConfig, loadKey, type Config, type KeyFs } from "./config";
 import { queryFleet } from "./device-cli";
-import type { FleetView } from "./device-protocol";
+import { CONSUMER_STALE_S, type FleetView } from "./device-protocol";
 import { readDomainEnrollment, readDomainRole, type ManagedEnrollment } from "./domain-enrollment";
 import { readActiveHome } from "./domain-runtime";
 import { domainRoleClient } from "./domain-wire";
@@ -316,12 +316,8 @@ export async function runDoctor(
       hop: "egress",
       run: async () => {
         if (monitor) return skip("monitor mode: this Mac carries no traffic");
-        const host = config.domains[0]!;
-        const failed = fail(
-          `no connection from this computer to ${host}:443`,
-          "Check this computer's internet connection and DNS.",
-          EXIT.down,
-        );
+        // The first entry alone proves nothing: a bare CDN apex often has no address at all.
+        const names = config.domains.slice(0, 8).flatMap((entry) => [entry, `www.${entry}`]);
         const reaches = async (name: string) => {
           const giveUp = new AbortController();
           try {
@@ -335,7 +331,15 @@ export async function runDoctor(
             return false;
           }
         };
-        if (!(await reaches(host))) return failed;
+        const reached = await Promise.all(names.map(reaches));
+        const host = names[reached.indexOf(true)];
+        if (host === undefined) {
+          return fail(
+            `no connection from this computer on port 443 to any of the ${names.length} allowlist names tried, the first ${names[0]}`,
+            "Check this computer's internet connection and DNS.",
+            EXIT.down,
+          );
+        }
         // This process can be fine while the running one is stuck. A site that is down for both proves nothing.
         const run = evaluateStatus(readState(statePath(configPath)), pidAlive, Date.now(), DEFAULTS.staleMs, config);
         // A managed run serves the server's list, which may be newer than the config's.
@@ -386,6 +390,20 @@ export async function runDoctor(
         // Right after a join nothing runs here yet, and the other Macs may be off.
         if (joining || fleet.devices.length < 2) return skip("no Mac is routing yet; start social-tunnel in active mode on one");
         return fail("no enrolled Mac is routing, so the chosen domains fail closed", "Start social-tunnel in active mode on one Mac at home.", EXIT.down);
+      },
+    },
+    {
+      // A healthy tunnel is useless when the sandbox of the agents that use it blocks its ports.
+      hop: "consumer",
+      run: () => {
+        const consumer = fleet?.consumer;
+        if (!consumer) return skip("the server runs no consumer check");
+        if (consumer.ageSeconds > CONSUMER_STALE_S) return skip(`the server's last consumer check is ${Math.floor(consumer.ageSeconds / 60)} minutes old`);
+        if (consumer.state === "ok") return pass("the server's consumer reaches the tunnel ports");
+        if (consumer.state === "unknown") return skip("not checked: the tunnel did not answer on the server either");
+        return consumer.reason === "invalid_config"
+          ? fail("the server's consumer check is misconfigured", "On the server, correct ST_CONSUMER_USER and ST_CONSUMER_SLICE in /etc/social-tunnel-domains/health.conf.", EXIT.down)
+          : fail("the tunnel answers on the server, but not from inside the consumer's sandbox", "On the server, allow the tunnel ports in the consumer sandbox's firewall.", EXIT.down);
       },
     },
   ];

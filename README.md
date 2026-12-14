@@ -125,7 +125,8 @@ The full threat model is in [docs/security/threat-model.md](docs/security/threat
 | Protected server package (Linux) | Done; installed by hand as root |
 | `setup` (key, server side, PAC) and `install` | Planned |
 | Signed builds, npm and Homebrew | Planned |
-| MCP server | Later |
+| Research tool for server agents (`st-research`: CLI and stdio MCP, read-only) | Works; install it by hand, see [server/linux/README.md](server/linux/README.md#research-service-optional) |
+| MCP server for the home CLI | Later |
 
 ## Install
 
@@ -238,6 +239,7 @@ Every command accepts `--json` (one JSON object on stdout) and returns without i
 | Exit 13 | The server's host key changed. Verify the new fingerprint out of band before updating `server.hostKey` |
 | Exit 14 | Tighten the tunnel user: `restrict`, `command=`, `ForceCommand` and `PermitOpen none` |
 | Sites fail in Chrome but `status` is `connected` | Check `chrome://policy` on the server and restart the agent's Chrome |
+| `doctor` fails at `consumer` | The tunnel works on the server, but the sandbox of the agents that use it blocks the tunnel ports. Allow them in that sandbox's firewall |
 | A platform loads but login breaks | It may use another domain for login or media. Add it |
 
 ## Limits

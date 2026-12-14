@@ -1,0 +1,64 @@
+#!/bin/bash
+# Root-only. Proves the tunnel from the consumer's side: one tunneled HEAD as this script and one
+# as the configured consumer user inside its slice (the agents' sandbox). The supervisor relays the
+# result to the home Macs, where `doctor` shows it. ST_CONSUMER_PATH and ST_CONSUMER_RESULT are
+# test seams; the unit sets neither.
+set -euo pipefail
+export LC_ALL=C PATH=${ST_CONSUMER_PATH:-/usr/sbin:/usr/bin:/sbin:/bin}
+umask 022
+RESULT=${ST_CONSUMER_RESULT:-/run/social-tunnel-domains/consumer.json}
+user=${ST_CONSUMER_USER:-}
+slice=${ST_CONSUMER_SLICE:-}
+host=${ST_PROBE_HOST:-}
+port=${ST_PROXY_PORT:-}
+
+record() {
+  printf '{"state":"%s","reason":"%s"}\n' "$1" "$2" > "$RESULT.tmp"
+  mv -f "$RESULT.tmp" "$RESULT"
+}
+
+# No consumer configured: say nothing, and drop a result from an earlier configuration.
+if [[ -z $user && -z $slice ]]; then rm -f "$RESULT"; exit 0; fi
+
+read -r -a ports <<<"$port"
+valid=1
+for p in "${ports[@]:-}"; do [[ $p =~ ^[1-9][0-9]{0,4}$ ]] && (( p <= 65535 )) || valid=0; done
+# A local account name: never root, never a number, never an option or a path.
+[[ $user =~ ^[a-z_][a-z0-9_-]{0,31}$ && $user != root ]] || valid=0
+[[ $slice =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.slice$ ]] || valid=0
+[[ $host =~ ^([a-zA-Z0-9][a-zA-Z0-9-]*\.)+[a-zA-Z][a-zA-Z0-9-]*$ ]] || valid=0
+(( ${#ports[@]} >= 1 && ${#ports[@]} <= 4 )) || valid=0
+if (( ! valid )); then
+  echo 'Social Tunnel consumer probe: invalid ST_CONSUMER_USER, ST_CONSUMER_SLICE, ST_PROBE_HOST or ST_PROXY_PORT' >&2
+  record failed invalid_config
+  exit 1
+fi
+
+# Chrome's own policy holds the failover order, as in st-domains-health.
+policy=${ST_POLICY_FILE:-/etc/opt/chrome/policies/managed/social-tunnel.json}
+if [[ -r $policy ]]; then
+  live=$(sed -n 's/.*base64,\([A-Za-z0-9+/=]*\).*/\1/p' "$policy" | base64 -d 2>/dev/null | grep -oE 'PROXY 127\.0\.0\.1:[0-9]+' | sed 's/.*://' | awk '!seen[$0]++' | head -4) || live=
+  [[ -z $live ]] || read -r -d '' -a ports <<<"$live" || true
+fi
+
+# One HEAD through the proxy, run by the command prefix given. Like Chrome, the next port only after a refusal.
+reaches() {
+  local p rc result
+  for p in "${ports[@]}"; do
+    rc=0
+    result=$("$@" curl -q --silent --output /dev/null --connect-timeout 5 --max-time 10 \
+      --head --proto '=https' --noproxy '' --proxy "http://127.0.0.1:$p" \
+      --write-out '%{http_connect}/%{http_code}' --url "https://$host/") || rc=$?
+    [[ $rc == 0 && $result =~ ^200/[23][0-9][0-9]$ ]] && return 0
+    (( rc == 7 )) || return 1
+  done
+  return 1
+}
+
+if ! reaches env; then record unknown tunnel_down; exit 0; fi
+if reaches systemd-run --quiet --wait --collect --pipe --property=RuntimeMaxSec=30 "--uid=$user" "--slice=$slice" --; then
+  record ok none
+else
+  echo "Social Tunnel consumer probe: the tunnel answers here but not for $user in $slice" >&2
+  record failed consumer_blocked
+fi
